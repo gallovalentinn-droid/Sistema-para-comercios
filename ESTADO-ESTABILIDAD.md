@@ -31,3 +31,6 @@ Reproducida con su sonda y tres regresiones nuevas: deepCopy lanza, guardar lanz
 La creación del snapshot queda protegida: ante error devuelve false y conserva la fecha. Tras confirmar la copia, un fallo síncrono o asíncrono de guardar se registra como metadato pendiente y devuelve true, porque la copia sí existe. No vuelve a pedir el cierre por un error del respaldo. La escritura de IndexedDB sin respuesta sigue fuera de este alcance (O2).
 
 Las cifras de C01 anteriores son históricas; la verificación de C01b se registra en docs/estabilidad/C01B-RESPUESTA-O1.md.
+
+## Revisión cruzada L02–L04 (05/12)
+Claude aprobó C01b (489816a) en c91c6c7. Codex revisó su entrega 135c59d: ver docs/estabilidad/REVISION-L02-L04-CODEX.md. Cálculo de cierres y corrección de tipos F34 comprobados en el alcance documentado; se devuelven R1–R5 sobre monitor, guarda SQL e identificación del equipo. No se integraron ni aplicaron las propuestas. La publicación de C01+C01b sigue pendiente de autorización; no se mezcló con F34/monitor.
