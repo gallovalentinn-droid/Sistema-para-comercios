@@ -1123,7 +1123,7 @@ const MICOMERCIO_BUILD=Object.freeze({
   version:'6.0.0-f6-rc2',
   phase:'F6',
   packageRevision:110,
-  packageEdition:'2026-12-05-estabilidad-local-r1',
+  packageEdition:'2026-12-05-estabilidad-local-r2',
   baseBuild:'5.0.0-f5-rc2',
   projectionContract:'f5-projection-v1',
   configContract:'11-canonical+6-legacy-only',
@@ -11126,15 +11126,17 @@ function backupCloudScope(){
   return {tabla:'backups_kiosco',id:sesion.user.id};
 }
 async function backupAuto(){
-  const fecha=new Date().toISOString();
-  const copia={fecha,db:deepCopy(db)};
+  let fecha;
   // Contención de estabilidad: los snapshots completos no se envían a PostgreSQL.
-  // La copia local debe confirmarse antes de marcar su fecha como guardada.
-  let okLocal=false;
-  try{okLocal=await guardarBackupLocalIdb(copia);}
-  catch(e){console.error('Backup local:',e);}
-  if(!okLocal)return false;
-  db.config.ultBackup=fecha;guardar();
+  try{
+    fecha=new Date().toISOString();
+    const copia={fecha,db:deepCopy(db)};
+    if(!await guardarBackupLocalIdb(copia))return false;
+  }catch(e){console.error('Backup local:',e);return false;}
+  // La copia ya existe: un fallo del metadato no deshace el cierre ni el respaldo.
+  db.config.ultBackup=fecha;
+  try{await guardar();}
+  catch(e){console.warn('Fecha de copia local pendiente de guardar:',e);}
   return true;
 }
 async function obtenerBackupAuto(){

@@ -67,3 +67,20 @@ test('cierre durable con copia fallida avisa y conserva la salida del turno',()=
 test('el aviso de cierre usa el resultado real de la copia local',()=>{
  assert.ok(/await f3GuardarEstadoLocal\(\);const copiaLocalOk=await backupAuto\(\);/.test(html),'el cierre debe usar el resultado local real');
 });
+
+test('si falla clonar la base devuelve false sin modificar fecha ni iniciar copia',async()=>{
+ const h=harness();h.ctx.deepCopy=()=>{throw Error('clone failed');};
+ assert.equal(await h.ctx.backup(),false);
+ assert.equal(h.data.config.ultBackup,'previous');assert.deepEqual(h.events,[]);
+});
+
+for(const asyncFailure of [false,true])test(`copia confirmada conserva éxito aunque guardar metadatos ${asyncFailure?'rechace':'lance'}`,async()=>{
+ const h=harness();h.ctx.guardar=asyncFailure
+  ? ()=>Promise.reject(Error('metadata failed'))
+  : ()=>{throw Error('metadata failed');};
+ assert.equal(await h.ctx.backup(),true);
+ assert.notEqual(h.data.config.ultBackup,'previous');
+ assert.deepEqual(h.events,['local-start','local-finish']);assert.equal(h.copies.length,1);
+ const {notices}=closureNotice(true,false);
+ assert.match(notices[0][0],/Caja cerrada y copia guardada/);
+});

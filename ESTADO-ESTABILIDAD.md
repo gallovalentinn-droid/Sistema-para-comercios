@@ -3,13 +3,13 @@
 Base: d7d4bf9, REV110. Producción sin cambios de esta tarea.
 
 ## C01 — Codex
-Implementado localmente en la rama codex/estabilidad-supabase. Revisión de Claude pendiente.
+Implementado localmente en la rama codex/estabilidad-supabase. Claude aprobó el alcance de 919edae en su revisión 9f8be14; la corrección O1 posterior requiere revisión nueva.
 
 - backupAuto guarda en IndexedDB y no envía, consulta ni elimina snapshots remotos.
 - ultBackup avanza solo si se confirma la copia local. No se borran snapshots existentes ni operaciones pendientes.
 - El cierre espera la copia local; ya no espera su envío remoto. Si falla la copia, avisa sin reabrir ni duplicar el cierre.
 - La lectura de respaldos históricos permanece. No hay un nuevo respaldo externo ni una restauración integral acreditada por este cambio.
-- Identidad local: 2026-12-05-estabilidad-local-r1. No es una publicación nueva.
+- Identidad local: 2026-12-05-estabilidad-local-r2. No es una publicación nueva.
 
 ## Verificación ejecutada
 - Base: 730 casos; 724 pasan, 6 SQL omitidos, 0 fallos.
@@ -20,7 +20,14 @@ Implementado localmente en la rama codex/estabilidad-supabase. Revisión de Clau
 - Log: C:/Users/valen/.codex/visualizations/2026/11/10/01a1c6a9-4ac0-7540-a171-237baa6b297a/estabilidad-c01-final-2026-12-05.log
 
 ## Próximo control
-Claude debe revisar el HEAD de codex/estabilidad-supabase y reproducir las regresiones antes de integrar. Su worktree y encargo están preparados; no se acredita que haya comenzado o aprobado.
+Claude revisó C01 en su commit 9f8be14. Ahora debe revisar la corrección O1 del HEAD de codex/estabilidad-supabase antes de integrar.
 C02 (backoff y coordinación push/pull) queda después de esa revisión. Diagnóstico de la causa de caída, cierres pendientes y F34 siguen abiertos.
 
 No se hizo push, deploy, SQL de producción, reinicios ni llamadas pagas.
+
+## C01b — observación O1 de Claude
+Reproducida con su sonda y tres regresiones nuevas: deepCopy lanza, guardar lanza y guardar rechaza asincrónicamente. Antes del cambio, dos regresiones fallaban y la tercera generaba un rechazo no manejado.
+
+La creación del snapshot queda protegida: ante error devuelve false y conserva la fecha. Tras confirmar la copia, un fallo síncrono o asíncrono de guardar se registra como metadato pendiente y devuelve true, porque la copia sí existe. No vuelve a pedir el cierre por un error del respaldo. La escritura de IndexedDB sin respuesta sigue fuera de este alcance (O2).
+
+Las cifras de C01 anteriores son históricas; la verificación de C01b se registra en docs/estabilidad/C01B-RESPUESTA-O1.md.
