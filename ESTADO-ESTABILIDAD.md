@@ -34,3 +34,6 @@ Las cifras de C01 anteriores son históricas; la verificación de C01b se regist
 
 ## Revisión cruzada L02–L04 (05/12)
 Claude aprobó C01b (489816a) en c91c6c7. Codex revisó su entrega 135c59d: ver docs/estabilidad/REVISION-L02-L04-CODEX.md. Cálculo de cierres y corrección de tipos F34 comprobados en el alcance documentado; se devuelven R1–R5 sobre monitor, guarda SQL e identificación del equipo. No se integraron ni aplicaron las propuestas. La publicación de C01+C01b sigue pendiente de autorización; no se mezcló con F34/monitor.
+
+## Cierre de revisión R1–R5
+Revisado Claude 609869e: puntos cerrados en local; ver docs/estabilidad/REVISION-L02-L04-CODEX-R2.md. Aprobación técnica de propuestas para despliegue controlado, no activación. F34 requiere un solo despliegue a la vez; la transacción no serializa DDL concurrente. Verificación propia: 23 pruebas pasan, una SQL omitida, y comprobación SQL independiente en PostgreSQL 18.4. Sin producción. C02 sigue pendiente.
