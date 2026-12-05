@@ -78,7 +78,8 @@ test('Caja guía el cierre en contar, revisar y decidir cuánto queda', () => {
   assert.match(caja, /id="quedaCajaGeneral"/);
   assert.match(caja, /const mostrarPasoCaja=/);
   assert.match(caja, /if\(!conteosCajaCompletos\(\)\)/);
-  assert.match(caja, /globalThis\.__miCajaVista='turno';\s*render\(\); aviso\(reabrir/);
+  assert.match(caja, /globalThis\.__miCajaVista='turno';/);
+  assert.match(caja, /render\(\); aviso\(mensajeCierre,copiaLocalOk\?'ok':'warn'\)/);
 });
 
 test('Registrar egreso es una acción operativa azul y usa el modal rediseñado', () => {

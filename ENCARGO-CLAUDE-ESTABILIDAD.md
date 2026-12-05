@@ -1,0 +1,28 @@
+# Encargo para Claude — estabilidad de MiComercio
+Fecha: 2026-12-05. Este archivo es una entrega preparada; no acredita que Claude haya comenzado ni aprobado cambios.
+
+## Abrir esta copia
+C:/Users/valen/.codex/worktrees/estabilidad-claude/Sistema-para-comercios
+Rama: claude/estabilidad-supabase. Base: d7d4bf94ec413d43b6f0b9cb3a3fff9df5f20724.
+Codex trabaja separado en C:/Users/valen/.codex/worktrees/estabilidad-supabase/Sistema-para-comercios (codex/estabilidad-supabase).
+
+## Primera entrega tuya
+1. Revisar el commit C01 de Codex cuando esté informado en ESTADO-ESTABILIDAD.md. Reproducir sus tests y buscar: red colgada, copia local fallida, marca ultBackup falsa, cierre duplicado/reabierto y pérdida de outbox. No editar su worktree.
+2. Investigar causa de caída solo mediante métricas/logs/metadatos acotados. No tomar server idle timeout ni Thread killed by timeout manager como evidencia de pool agotado. El tamaño38MB es histórico; el del intento05/12 no fue medido.
+3. Cierres desde29/10: localizar entregables/inspeccion-cierres-pc-solo-lectura.js y GUIA-INSPECCION-PC-LOCAL.md del checkout histórico, leerlos y usar solo copias revisadas. El dispositivo objetivo termina f04ddd31. No hay salida real aún. Reportar bloqueante por localSeq estrictamente menor; mismo seq no bloquea según contrato. La ausencia actual de la operación no refuta causa histórica.
+4. F34: lectura/fixture de función desplegada, reproducir tipos F5 vs históricos en SQL aislado. No quitar validación ni reenviar negocio confirmado. Incluir ID distinto, comercio distinto, estado no completado, maestros y stock. Entregar migración/propuesta, sin aplicarla.
+5. Monitor mínimo: disponibilidad API/Auth sin ventas artificiales ni intentos continuos de contraseña; distinguir liveness/readiness/falta de muestras. Proponer canal al teléfono y costos antes de activar un tercero.
+
+## Propiedad y comunicación
+- Tú: SQL y tests F34, scripts de inspección, diagnóstico y propuesta de monitor. Codex: beta/index.html/sw/manifiesto, backup y sync. Avisar antes de cruzar fronteras.
+- Cada entrega: commit, archivos, pruebas ejecutadas/omitidas, límites y lo que debe revisar el otro.
+- No ejecutar push, deploy, reinicios, cambios de plan/secretos ni escrituras financieras por este encargo. No contactos externos sin instrucción específica.
+- No tocar los worktrees del lector/UX ni la PC real. No Reintentar todo/Descartar/Cierre con excepción para diagnosticar.
+- No dar por aprobado lo que no revisaste. Codex revisa tu diff y tus pruebas; tú revisas el suyo.
+
+## Evidencia ya disponible
+Auditoría: C:/Users/valen/.codex/visualizations/2026/11/10/01a1c6a9-4ac0-7540-a171-237baa6b297a/auditoria-250-2026-12-05/
+Incidente: C:/Users/valen/.codex/visualizations/2026/11/10/01a1c6a9-4ac0-7540-a171-237baa6b297a/INFORME-SUPABASE-CAIDAS-2026-12-05.txt
+La base recuperó SQL tras reinicio completo autorizado, arranque05/12 14:42:35AR. Revalidar estado al consultar, no asumir estabilidad por dato histórico.
+
+Leer también spec y plan en docs/superpowers/ antes de modificar.

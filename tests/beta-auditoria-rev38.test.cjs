@@ -94,8 +94,8 @@ test('una caja nueva sin separación de cigarrillos toma un único fondo', () =>
   assert.equal(sesion.fondoCigarros, 0);
 });
 
-test('el respaldo en la nube se dirige al comercio y no al usuario', async () => {
-  const calls = [];
+test('el respaldo conectado confirma copia local sin subir snapshots al servidor', async () => {
+  const calls = [], copies = [];
   const query = {
     insert: async value => { calls.push(['insert', value]); return { error: null }; },
     select() { return this; }, eq() { return this; }, order() { return this; },
@@ -106,11 +106,12 @@ test('el respaldo en la nube se dirige al comercio y no al usuario', async () =>
     sb: { from: table => { calls.push(['table', table]); return query; } },
     sesion: { user: { id: 'usuario' } }, enLinea: true,
     f3Estado: { comercioId: 'comercio' }, f3RolServidorAdmin: () => true,
-    guardarBackupLocalIdb: async () => true, guardar: () => {},
+    guardarBackupLocalIdb: async copy => { copies.push(copy); return true; }, guardar: () => {},
   });
   assert.equal(await context.backup(), true);
-  assert.ok(calls.some(([kind, table]) => kind === 'table' && table === 'backups_comercio_v4'));
-  assert.ok(calls.some(([kind, value]) => kind === 'insert' && value.comercio_id === 'comercio'));
+  assert.equal(calls.length, 0);
+  assert.equal(copies.length, 1);
+  assert.equal(copies[0].db.productos.length, 0);
 });
 
 test('un combo con componente faltante no entra al ticket', () => {

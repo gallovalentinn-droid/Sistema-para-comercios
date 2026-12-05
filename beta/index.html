@@ -1123,7 +1123,7 @@ const MICOMERCIO_BUILD=Object.freeze({
   version:'6.0.0-f6-rc2',
   phase:'F6',
   packageRevision:110,
-  packageEdition:'2026-11-25-presentaciones-cobro-rev110',
+  packageEdition:'2026-12-05-estabilidad-local-r1',
   baseBuild:'5.0.0-f5-rc2',
   projectionContract:'f5-projection-v1',
   configContract:'11-canonical+6-legacy-only',
@@ -10692,13 +10692,16 @@ function vCaja(m){
           if(typeof document!=='undefined'&&document.getElementById('cierreCiegoPendiente'))render();
           try{
             if(pendiente.tarea)await pendiente.tarea.reintentar();else{pendiente.tarea=guardar(opCierre);await pendiente.tarea;}
-            await f3GuardarEstadoLocal();await backupAuto();
+            await f3GuardarEstadoLocal();const copiaLocalOk=await backupAuto();
             if(pendiente.usuario!==sesion?.user?.id||pendiente.comercio!==f3Estado.comercioId)return;
             cierreConteoPendienteUX=null;
         const reabrir=rev31ReabrirTrasCierre;rev31ReabrirTrasCierre=false;
         if(reabrir)vista='vender';
         globalThis.__miCajaVista='turno';
-        render(); aviso(reabrir?'Caja cerrada. Contá la plata para abrir el turno nuevo.':'Caja cerrada y respaldo guardado','ok');
+        const mensajeCierre=copiaLocalOk
+          ? (reabrir?'Caja cerrada. Contá la plata para abrir el turno nuevo.':'Caja cerrada y copia guardada en este dispositivo')
+          : 'Caja cerrada. No se pudo guardar la copia local.'+(reabrir?' Contá la plata para abrir el turno nuevo.':'');
+        render(); aviso(mensajeCierre,copiaLocalOk?'ok':'warn');
         cierreRecienteParaCompartir=nuevoCierre;
         modalEnviarResumen(nuevoCierre);
           }catch(error){
@@ -11125,23 +11128,14 @@ function backupCloudScope(){
 async function backupAuto(){
   const fecha=new Date().toISOString();
   const copia={fecha,db:deepCopy(db)};
-  let ok=false;
-  const cloud=backupCloudScope();
-  if(cloud){
-    try{
-      const {error}=await sb.from(cloud.tabla).insert({comercio_id:cloud.id,fecha,db:copia.db});
-      if(error) throw error;
-      ok=true;
-      // Retención: dejamos las 20 copias más recientes del comercio.
-      const {data:viejos}=await sb.from(cloud.tabla).select('id').eq('comercio_id',cloud.id).order('fecha',{ascending:false}).range(20,99);
-      if(viejos&&viejos.length) await sb.from(cloud.tabla).delete().eq('comercio_id',cloud.id).in('id',viejos.map(x=>x.id));
-    }catch(e){ console.error('Backup nube:',e); }
-  }
-  // F1: la copia local de emergencia también vive en IndexedDB y no consume la cuota de localStorage.
-  const okLocal=await guardarBackupLocalIdb(copia).then(()=>true).catch(()=>false);
-  ok=ok||okLocal;
-  if(ok){ db.config.ultBackup=fecha; guardar(); }
-  return ok;
+  // Contención de estabilidad: los snapshots completos no se envían a PostgreSQL.
+  // La copia local debe confirmarse antes de marcar su fecha como guardada.
+  let okLocal=false;
+  try{okLocal=await guardarBackupLocalIdb(copia);}
+  catch(e){console.error('Backup local:',e);}
+  if(!okLocal)return false;
+  db.config.ultBackup=fecha;guardar();
+  return true;
 }
 async function obtenerBackupAuto(){
   const cloud=backupCloudScope();

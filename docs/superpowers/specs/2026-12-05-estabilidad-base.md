@@ -1,0 +1,31 @@
+# Estabilidad de Supabase y recuperación de caja — diseño acotado
+Fecha: 2026-12-05. Base común: main publicado d7d4bf94ec413d43b6f0b9cb3a3fff9df5f20724 (REV110).
+Autorización: el usuario pidió comenzar las correcciones en worktrees y dividirlas entre Codex y Claude, con revisión cruzada. No autoriza por este pedido publicación, cambios de plan, reinicios adicionales o escrituras de negocio.
+
+## Objetivo
+Evitar que una copia completa de la app vuelva a presionar PostgreSQL, conservar los datos durables locales y preparar una recuperación de cierres basada en evidencia, sin duplicar operaciones ni falsear éxito de sincronización.
+
+## Decisiones ya fijadas
+- Contención inicial: backupAuto guarda únicamente la copia local en IndexedDB. No inserta, actualiza ni borra snapshots remotos de ninguna tabla, aun con dueño conectado.
+- Conserva el contrato booleano: true solo después de confirmar copia local; false ante fallo. ultBackup representa la copia local y no avanza si falla.
+- No borra datos, cierres, backups históricos ni outbox; no reinicia cursores ni marca operaciones como sincronizadas.
+- La lectura histórica de backup remoto no se elimina en esta fase. No se considera una copia externa reciente ni garantía de restauración.
+- El cierre ya persiste su operación antes de respaldar. Solo espera persistencia local; deja de esperar nube. Si falla la copia, informa que el cierre se guardó pero la copia local no, sin reenviar/reabrir el cierre.
+- No se promete descarga independiente del cierre local ni respaldo externo hasta diseñarlo/probarlo.
+- Sin nueva dependencia ni API paga. Identidad local de build/SW/manifiesto alineados; revisión pública se decide al publicar.
+- No integrar el lector experimental/Docker ni UX no publicada; trabajar sobre REV110 pública.
+
+## División
+Codex: respaldo local y mensaje de cierre (C01); después backoff/jitter y coordinación push/pull (C02). Mantiene beta/index.html, beta/sw.js, identidad/manifiesto y tests de esos cambios.
+Claude: diagnóstico de host/IO y lectura acotada (L01); evidencia y recuperación de cierres (L02); F34 con pruebas SQL aisladas (L03); diseño/preparación del monitor externo mínimo (L04). No editar beta/index.html en paralelo; no aplicar SQL real.
+Primero se termina C01 para revisión de Claude; las tareas independientes de diagnóstico pueden avanzar sin tocar producto.
+
+## Worktrees
+Codex: C:/Users/valen/.codex/worktrees/estabilidad-supabase/Sistema-para-comercios, rama codex/estabilidad-supabase.
+Claude: C:/Users/valen/.codex/worktrees/estabilidad-claude/Sistema-para-comercios, rama claude/estabilidad-supabase.
+Cada uno edita y hace commits solo en su copia. Prohibido git add -A de cambios ajenos. Integración mediante commits concretos, nunca copiar un index.html completo de una rama vieja.
+
+## Aceptación
+Pruebas que fallan antes y pasan después; copia durable con red caída y nube colgada; no llamadas remotas de backup; fallo local sin fecha de éxito falsa; cierre financiero no duplicado ni reabierto por fallo del respaldo.
+Batería de referencia: 730 casos, 724 pasan y 6 SQL omitidos por no habilitar Docker. Integridad de partida falla por CRLF vs LF en la migración 20261124134951; se regenerará desde bytes canónicos sin modificar el SQL.
+Revisión cruzada anota commit, observaciones, prueba y cierre. La aprobación técnica de Claude no se presume por una revisión de otro agente.
