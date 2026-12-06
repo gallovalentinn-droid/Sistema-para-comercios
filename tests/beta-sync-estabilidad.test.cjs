@@ -229,3 +229,60 @@ test('H5: una caída no borra el presupuesto ya gastado por errores de operació
  await h.advance(400000);error={code:'XX000',status:500,message:'internal error'};
  await h.c.f3ProcesarUna(op);assert.equal(op.intentos,3);assert.equal(op.estado,'dead_letter_v4');
 });
+
+
+function problemHelpers(h){
+ h.c.F33_DISCARDED_STATE='descartada_f33';h.c.F33_PROBLEM_STATES=new Set(['dead_letter_v4','esperando_excepcion_v4','bloqueada_v4']);
+ for(const name of ['f33EsProblema','f33ContarOutbox'])vm.runInContext(fn(name),h.c);
+}
+test('H6: ruta rota con lecturas sanas avisa una vez y queda visible sin detener reintentos',async()=>{
+ const h=harness();let fail=true;const notices=[],saved=[];
+ let op=realOperation(h,async()=>{if(fail)throw {status:520,message:'C02_HTTP_520'};return {id:'saved'};});
+ h.c.aviso=(...a)=>notices.push(a);h.c.f3ActualizarOutbox=async o=>saved.push(JSON.parse(JSON.stringify(o)));problemHelpers(h);
+ for(let i=0;i<23;i++){
+  await h.c.f3ProcesarUna(op);op=JSON.parse(JSON.stringify(saved.at(-1)));
+  h.c.f3SyncOk({peticion:true});await h.advance(400000);
+ }
+ assert.equal(notices.length,1);assert(op.alertaBackend);assert.equal(op.estado,'reintento_v4');assert.equal(Number(op.intentos)||0,0);
+ assert.equal(h.c.f33EsProblema(op),true);assert.equal(h.c.f33ContarOutbox([op]).problemas,1);assert.equal(h.c.f33ContarOutbox([op]).pendientes,0);
+ fail=false;await h.c.f3ProcesarUna(op);assert.equal(op.estado,'confirmado_v4');assert.equal(h.c.f33EsProblema(op),false);assert.equal(op.alertaBackend,undefined);assert.equal(notices.length,1);
+});
+test('H6: muchos fallos sin nuevas lecturas sanas no señalan una operación aislada',async()=>{
+ const h=harness(),notices=[];const op=realOperation(h,async()=>{throw {status:520,message:'C02_HTTP_520'};});h.c.aviso=m=>notices.push(m);
+ h.c.f3SyncOk({peticion:true});
+ for(let i=0;i<25;i++){await h.c.f3ProcesarUna(op);await h.advance(400000);}
+ assert.equal(op.estado,'reintento_v4');assert.equal(op.alertaBackend,undefined);assert.equal(notices.length,0);
+});
+test('H6: sin éxito reciente no alerta; una alerta persistida sigue visible al reintentar',async()=>{
+ const h=harness(),notices=[];let op=realOperation(h,async()=>{throw {status:520,message:'C02_HTTP_520'};});h.c.aviso=m=>notices.push(m);
+ for(let i=0;i<4;i++){await h.c.f3ProcesarUna(op);h.c.f3SyncOk({peticion:true});await h.advance(400000);}
+ await h.c.f3ProcesarUna(op);await h.advance(400000);await h.c.f3ProcesarUna(op);
+ assert.equal(op.alertaBackend,undefined);assert(op.observacionBackend);
+ op.alertaBackend={desde:'2026-12-06T00:00:00.000Z'};problemHelpers(h);
+ assert.equal(h.c.f33EsProblema({...op,estado:'pendiente_v4'}),true);assert.equal(h.c.f33ContarOutbox([{...op,estado:'esperando_dependencia_v4'}]).problemas,1);assert.equal(h.c.f33EsProblema({...op,estado:'confirmado_v4'}),false);
+});
+
+test('H6: cambiar de sesión no reutiliza evidencia de otro contexto',async()=>{
+ const h=harness();const op=realOperation(h,async()=>{throw {status:520,message:'C02_HTTP_520'};});
+ for(let i=0;i<4;i++){await h.c.f3ProcesarUna(op);h.c.f3SyncOk({peticion:true});await h.advance(400000);}
+ h.c.sesion={user:{id:'new-session'}};h.c.f3SyncOk({peticion:true});await h.c.f3ProcesarUna(op);
+ assert(op.observacionBackend);assert.equal(op.alertaBackend,undefined);
+ problemHelpers(h);assert.equal(h.c.f33EsProblema({estado:'reintento_v4'}),false);
+});
+
+test('H6: el umbral acumulado sobrevive a recargar y exige un éxito reciente',async()=>{
+ const h=harness();let op=realOperation(h,async()=>{throw {status:520,message:'C02_HTTP_520'};});
+ for(let i=0;i<19;i++){await h.c.f3ProcesarUna(op);await h.advance(400000);}
+ op=JSON.parse(JSON.stringify(op));h.eval('f3SyncRed.scope="reiniciar"');
+ await h.c.f3ProcesarUna(op);assert.equal(op.intentosBackend,20);assert.equal(op.alertaBackend,undefined);
+ await h.advance(400000);h.c.f3SyncOk({peticion:true});await h.c.f3ProcesarUna(op);
+ assert.equal(op.intentosBackend,21);assert(op.alertaBackend);
+});
+
+test('H6: un error propio intermedio impide reutilizar el éxito previo como evidencia reciente',async()=>{
+ const h=harness();let error={code:'XX000',status:500,message:'internal error'};
+ const op=realOperation(h,async()=>{throw error;});op.intentosBackend=19;
+ h.c.f3SyncOk({peticion:true});await h.c.f3ProcesarUna(op);await h.advance(400000);
+ error={status:520,message:'C02_HTTP_520'};await h.c.f3ProcesarUna(op);
+ assert.equal(op.intentosBackend,20);assert.equal(op.intentos,1);assert.equal(op.alertaBackend,undefined);
+});

@@ -72,3 +72,12 @@ Entrega: docs/estabilidad/C02C-RESPUESTA-H4.md.
 - [x] Suite: 790 casos, 784 aprobados, 6 SQL/Docker omitidos.
 - [ ] Nueva revisión de Claude antes de integrar o publicar.
 Entrega: docs/estabilidad/C02D-RESPUESTA-H5.md.
+
+### C02e — H6
+- [x] Reproducir el silencio de una operación fallida con backend parcialmente sano.
+- [x] Diagnóstico durable y aviso único con contexto y éxito intermedio válidos.
+- [x] Integrar conteo e indicación en panel sin cambiar estados financieros.
+- [x] Recuperación, recarga, reintento y permisos de resolución comprobados.
+- [x] Suite final: 796 casos; 790 aprobados, 6 SQL/Docker omitidos; seis recorridos de navegador.
+- [ ] Nueva revisión de Claude antes de integrar o publicar.
+Entrega: docs/estabilidad/C02E-RESPUESTA-H6.md.

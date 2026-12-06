@@ -1123,7 +1123,7 @@ const MICOMERCIO_BUILD=Object.freeze({
   version:'6.0.0-f6-rc2',
   phase:'F6',
   packageRevision:110,
-  packageEdition:'2026-12-06-estabilidad-local-r6',
+  packageEdition:'2026-12-06-estabilidad-local-r7',
   baseBuild:'5.0.0-f5-rc2',
   projectionContract:'f5-projection-v1',
   configContract:'11-canonical+6-legacy-only',
@@ -2441,14 +2441,14 @@ async function f3EnviarOperacion(op){
   const {data,error}=await sb.rpc(t,{p_operation_id:op.operationId,p_comercio_id:cid,p_payload:p});if(error)throw error;return data;
 }
 
-/* C02: control de red compartido; solo memoria, nunca altera IDs ni estados de negocio. */
-let f3SyncRed={scope:'',fallos:0,hasta:0,motivo:'',pausas:0,requiereSondeo:false};
+/* C02: control de red compartido; pausa en memoria, sin cambiar IDs ni estados de negocio. */
+let f3SyncRed={scope:'',fallos:0,hasta:0,motivo:'',pausas:0,requiereSondeo:false,exitosOk:0,ultimoExito:null};
 function f3SyncScope(){
   return `${typeof sesion!=='undefined'&&sesion&&sesion.user&&sesion.user.id||''}:${f3Estado.comercioId||''}:${f3Estado.deviceUuid||''}`;
 }
 function f3SyncEstado(){
   const scope=f3SyncScope();
-  if(f3SyncRed.scope!==scope)f3SyncRed={scope,fallos:0,hasta:0,motivo:'',pausas:0,requiereSondeo:false};
+  if(f3SyncRed.scope!==scope)f3SyncRed={scope,fallos:0,hasta:0,motivo:'',pausas:0,requiereSondeo:false,exitosOk:0,ultimoExito:null};
   return f3SyncRed;
 }
 function f3SyncEsTransitorio(e,{soloCaida=false}={}){
@@ -2479,7 +2479,20 @@ function f3SyncFallo(e,{origen='push'}={}){
   // envío, de lectura. Ninguna ruta puede monopolizar la recuperación.
   st.motivo='backend-transitorio';st.requiereSondeo=origen!=='pull';return true;
 }
-function f3SyncOk(){const st=f3SyncEstado();st.fallos=0;st.hasta=0;st.motivo='';st.requiereSondeo=false;}
+function f3SyncOk({peticion=false}={}){
+  const st=f3SyncEstado();st.fallos=0;st.hasta=0;st.motivo='';st.requiereSondeo=false;
+  if(peticion){st.exitosOk++;st.ultimoExito=Date.now();}
+}
+function f3SyncObservarBloqueo(op,{falloBackend=true}={}){
+  const st=f3SyncEstado(),previa=op.observacionBackend;
+  // Evidencia del mismo contexto, posterior al fallo anterior. La fecha permite
+  // reconocer un éxito nuevo tras una recarga aunque la secuencia arranque en cero.
+  const huboExito=previa&&previa.contexto===st.scope&&st.ultimoExito!==null&&
+    (st.ultimoExito>previa.falloEn||st.ultimoExito===previa.falloEn&&st.exitosOk>previa.exitos);
+  op.observacionBackend={contexto:st.scope,falloEn:Date.now(),exitos:st.exitosOk};
+  if(!falloBackend||op.intentosBackend<20||!huboExito||op.alertaBackend)return false;
+  op.alertaBackend={desde:new Date().toISOString()};return true;
+}
 function f3SyncPausa(){const st=f3SyncEstado();if(st.hasta>Date.now()){st.pausas++;return true;}return false;}
 /* C02: fin control de red */
 
@@ -2568,19 +2581,21 @@ async function f3ProcesarUna(op){
       if(bloqueante){op.estado='esperando_excepcion_v4';op.ultimoError='F3_CIERRE_BLOQUEADO_POR_DIVERGENCIA_PREVIA';await f3ActualizarOutbox(op);return false;}
     }
     const data=await f3EnviarOperacion(op);
-    if(syncScope===f3SyncScope())f3SyncOk();
+    if(syncScope===f3SyncScope())f3SyncOk({peticion:true});
+    delete op.alertaBackend;delete op.observacionBackend;
     op.estado='confirmado_v4';op.confirmedAt=new Date().toISOString();op.resultado=clonarLocal(data);op.ultimoError=null;op.nextAttemptAt=null;
     f3MarcarCierreConfirmado(op);
     await f3ActualizarOutbox(op);
     if(String(op.operationType||'').startsWith('maestro_')) await f3ReactivarDependenciasPorMaestro(op);
     return true;
   }catch(e){
-    const falloBackend=f3SyncEsTransitorio(e,{soloCaida:true});
+    const falloBackend=f3SyncEsTransitorio(e,{soloCaida:true});let nuevaAlerta=false;
     if(syncScope===f3SyncScope())f3SyncFallo(e);
     // Una caída no consume el presupuesto de errores de esta operación.
     // El contador separado persiste para diagnóstico y para espaciar reintentos.
     if(falloBackend)op.intentosBackend=(Number(op.intentosBackend)||0)+1;
     else op.intentos=(Number(op.intentos)||0)+1;
+    if(syncScope===f3SyncScope())nuevaAlerta=f3SyncObservarBloqueo(op,{falloBackend});
     op.ultimoError=f3MensajeError(e);
     if(f3EsLicencia(e)){
       op.estado='pausado_licencia_v4';op.nextAttemptAt=null;
@@ -2603,7 +2618,9 @@ async function f3ProcesarUna(op){
     }else {
       op.estado='reintento_v4';op.nextAttemptAt=new Date(Date.now()+f3Backoff(op.intentos)).toISOString();
     }
-    await f3ActualizarOutbox(op);return false;
+    await f3ActualizarOutbox(op);
+    if(nuevaAlerta&&syncScope===f3SyncScope())aviso('Una operación no se está pudiendo enviar. Revisá Sincronización. Los datos siguen guardados y se seguirá intentando.','bad');
+    return false;
   }
 }
 
@@ -13862,7 +13879,7 @@ async function f32SincronizarAhora(opts={}){
       f32DrenarEnviosPendientes(scope);
     },F32_PUSH_WAIT_MS);
     const result=await f32PullV4(opts);
-    if(scope===f3SyncScope()&&result&&result.ok===true)f3SyncOk();
+    if(scope===f3SyncScope()&&result&&result.ok===true)f3SyncOk({peticion:true});
     return result;
   }catch(e){if(scope===f3SyncScope())f3SyncFallo(e,{origen:'pull'});throw e;}
   finally{
@@ -14001,7 +14018,7 @@ function f33EvaluarLicencia(license,{nowMs=Date.now(),online=true,toleranceMs=F3
 function f33ObservarReloj(state,nowMs=Date.now()){
   const s=f33NormalizarEstado(state);s.license.lastObservedWallMs=Math.max(f33Num(s.license.lastObservedWallMs),f33Num(nowMs));s.updatedAt=new Date(nowMs).toISOString();return s;
 }
-function f33EsProblema(op){return !!op&&(F33_PROBLEM_STATES.has(op.estado)||op.estado==='pausado_licencia_v4');}
+function f33EsProblema(op){return !!op&&(F33_PROBLEM_STATES.has(op.estado)||op.estado==='pausado_licencia_v4'||!!op.alertaBackend&&['pendiente_v4','enviando_v4','reintento_v4','esperando_dependencia_v4'].includes(op.estado));}
 function f33EsVisible(op){return !!op&&F33_VISIBLE_STATES.has(op.estado);}
 function f33PuedeReintentar(op,licEval){
   if(!op) return {ok:false,code:'F33_OP_FALTANTE'};
@@ -14102,8 +14119,9 @@ function f33PuedeReactivarCierreNormal(closeOp,allOutbox){
 function f33ContarOutbox(rows){
   const r={pendientes:0,problemas:0,deadLetter:0,excepciones:0,licencia:0,descartadas:0};
   for(const o of rows||[]){
-    if(['pendiente_v4','enviando_v4','reintento_v4','esperando_dependencia_v4'].includes(o.estado))r.pendientes++;
-    if(F33_PROBLEM_STATES.has(o.estado))r.problemas++;
+    const alertaBackend=o.alertaBackend&&['pendiente_v4','enviando_v4','reintento_v4','esperando_dependencia_v4'].includes(o.estado);
+    if(['pendiente_v4','enviando_v4','reintento_v4','esperando_dependencia_v4'].includes(o.estado)&&!alertaBackend)r.pendientes++;
+    if(F33_PROBLEM_STATES.has(o.estado)||alertaBackend)r.problemas++;
     if(o.estado==='dead_letter_v4')r.deadLetter++;
     if(o.estado==='esperando_excepcion_v4'||o.estado==='bloqueada_v4')r.excepciones++;
     if(o.estado==='pausado_licencia_v4')r.licencia++;
@@ -14517,9 +14535,11 @@ function f33UIOpHtml(op,rows){
   let closeEx=false;if(op.operationType==='cerrar_sesion_caja_v4'&&['esperando_excepcion_v4','bloqueada_v4','dead_letter_v4'].includes(op.estado)){
     try{f33ConstruirCierreExcepcion(op,rows,{rol:f5RolActual()});closeEx=true;}catch(_e){}
   }
+  const alertaBackend=op.alertaBackend&&['pendiente_v4','enviando_v4','reintento_v4','esperando_dependencia_v4'].includes(op.estado);
   return `<div class="f33-op">
-    <div class="f33-op-top"><div class="f33-op-title">${f33Esc(f33OperacionLabel(op))}</div><div class="f33-state">${f33Esc(op.estado)}</div></div>
+    <div class="f33-op-top"><div class="f33-op-title">${f33Esc(f33OperacionLabel(op))}</div><div class="f33-state">${alertaBackend?'No se puede enviar':f33Esc(op.estado)}</div></div>
     <div class="f33-meta">seq ${f33Num(op.localSeq)}.${f33Num(op.opOrder)} · ${f33Esc(op.operationId||'')}</div>
+    ${alertaBackend?'<div class="f33-err">Esta operación sigue sin enviarse aunque se reciben datos del servidor. Puede haber otras de esta caja esperando detrás. Los datos están guardados y se seguirá intentando.</div>':''}
     ${op.ultimoError?`<div class="f33-err">${f33Esc(op.ultimoError)}</div>`:''}
     ${op.estado===F33_DISCARDED_STATE?`<div class="f33-err" style="color:var(--tema-aviso-texto,#6b4e00);background:var(--tema-aviso-fondo,#fff9e8)">Descartada: ${f33Esc(op.f33&&op.f33.motivo||'')}</div>`:''}
     <div class="f33-actions">

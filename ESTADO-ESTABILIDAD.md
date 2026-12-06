@@ -54,3 +54,7 @@ Claude aprobó la corrección H4 de C02c, pero encontró H5 (revisión a1706ec):
 Ver docs/estabilidad/C02D-RESPUESTA-H5.md. Edición local r6. Suite: 790 casos, 784 aprobados y 6 SQL/Docker omitidos. Focal: 48/48. Sondas de Claude: S 4/4, T 5/5 y U 4/4. C02 sigue sin aprobación de integración o publicación. Producción sin cambios.
 
 Verificación final C02d: seis recorridos de navegador aprobados a 1366 y 390; integridad 50 de 50 y diff sin errores. Revisión de Claude pendiente.
+
+## C02e — H6, 06/12 (pendiente de revisión de Claude)
+Se agrega diagnóstico persistente para una operación con al menos 20 fallos de backend y un éxito válido del mismo contexto desde su intento anterior. Un aviso al entrar, indicador «para revisar» y detalle en el panel; sigue reintentable y con el mismo ID. No se cambia F33_PROBLEM_STATES ni se habilitan descarte, cierre con excepción o adelantamientos por esa marca. Se limpia al confirmar esa operación.
+Ver docs/estabilidad/C02E-RESPUESTA-H6.md. Edición local r7. Suite final: 796 casos, 790 aprobados, 6 SQL/Docker omitidos. Seis recorridos de navegador aprobados a 1366 y 390, con SDK real y respuestas simuladas. Revisión de Claude pendiente; sin publicación ni cambios de producción.

@@ -39,3 +39,6 @@ No se ejecutó Supabase real, PC del local, red real ni carga de producción. No
 Claude debe revisar la alternancia, el contador separado y los casos de caída total y parcial. C02 sigue pendiente de aprobación. C01+C01b siguen independientes.
 
 Sin push, publicación, SQL en producción, cambios de secretos, reinicios, llamadas pagas ni cambios de datos del negocio.
+
+## Continuación C02e — H6 (06/12)
+Claude cerró H5 pero no aprobó aún C02 por la falta de aviso ante una operación con 5xx opaco persistente y otras peticiones sanas. C02e agrega diagnóstico y aviso, sin agotar ni detener la operación ni habilitar nuevas acciones de resolución. Ver C02E-RESPUESTA-H6.md. Los conteos anteriores son históricos; no se presume aprobación de la nueva corrección.
