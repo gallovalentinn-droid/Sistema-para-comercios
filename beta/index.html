@@ -1123,7 +1123,7 @@ const MICOMERCIO_BUILD=Object.freeze({
   version:'6.0.0-f6-rc2',
   phase:'F6',
   packageRevision:110,
-  packageEdition:'2026-12-05-estabilidad-local-r2',
+  packageEdition:'2026-12-06-estabilidad-local-r3',
   baseBuild:'5.0.0-f5-rc2',
   projectionContract:'f5-projection-v1',
   configContract:'11-canonical+6-legacy-only',
@@ -2424,6 +2424,35 @@ async function f3EnviarOperacion(op){
   const {data,error}=await sb.rpc(t,{p_operation_id:op.operationId,p_comercio_id:cid,p_payload:p});if(error)throw error;return data;
 }
 
+/* C02: control de red compartido; solo memoria, nunca altera IDs ni estados de negocio. */
+let f3SyncRed={scope:'',fallos:0,hasta:0,motivo:'',pausas:0};
+function f3SyncScope(){
+  return `${typeof sesion!=='undefined'&&sesion&&sesion.user&&sesion.user.id||''}:${f3Estado.comercioId||''}:${f3Estado.deviceUuid||''}`;
+}
+function f3SyncEstado(){
+  const scope=f3SyncScope();
+  if(f3SyncRed.scope!==scope)f3SyncRed={scope,fallos:0,hasta:0,motivo:'',pausas:0};
+  return f3SyncRed;
+}
+function f3SyncEsTransitorio(e){
+  const code=String(e&&e.code||''),status=Number(e&&e.status||e&&e.statusCode||code);
+  if([401,403].includes(status)||['42501','23503','23505','23514'].includes(code))return false;
+  const texto=String(e&&e.message||e||'');
+  if(/LICENSE_INACTIVE|PERMISO_REQUERIDO_|OPERATION_TYPE_CONFLICT|F5_SEGMENT_ALREADY_CLOSED/.test(texto))return false;
+  return status>=500&&status<=599||['PGRST000','PGRST001','PGRST002','57P01','57P02','57P03','53300','08000','08001','08003','08004','08006'].includes(code)
+    ||/failed to fetch|network|timeout|timed out|load failed|bad gateway|service unavailable|upstream|connection (?:reset|refused)|HTTP[_ :]*(?:5\d\d)/i.test(texto);
+}
+function f3SyncFallo(e){
+  if(!f3SyncEsTransitorio(e))return false;
+  const st=f3SyncEstado();st.fallos=Math.min(8,st.fallos+1);
+  const base=Math.min(F3_MAX_RETRY_MS,15000*Math.pow(2,st.fallos-1));
+  st.hasta=Date.now()+Math.min(F3_MAX_RETRY_MS,Math.round(base*(0.8+Math.random()*0.4)));
+  st.motivo='backend-transitorio';return true;
+}
+function f3SyncOk(){const st=f3SyncEstado();st.fallos=0;st.hasta=0;st.motivo='';}
+function f3SyncPausa(){const st=f3SyncEstado();if(st.hasta>Date.now()){st.pausas++;return true;}return false;}
+/* C02: fin control de red */
+
 function f3Backoff(intentos){
   const base=Math.min(F3_MAX_RETRY_MS,1000*Math.pow(2,Math.min(8,Math.max(0,intentos))));
   return Math.round(base*(0.75+Math.random()*0.5));
@@ -2483,6 +2512,8 @@ async function f3ProcesarUna(op){
   if(!f3Activo()||!enLinea) return false;
   if(op.estado==='bloqueada_v4'||op.estado==='dead_letter_v4'||op.estado==='pausado_licencia_v4'||op.estado==='confirmado_v4') return false;
   if(op.nextAttemptAt&&Date.parse(op.nextAttemptAt)>Date.now()) return false;
+  if(f3SyncPausa())return false;
+  const syncScope=f3SyncScope();
   try{
     op.estado='enviando_v4';op.lastAttemptAt=new Date().toISOString();await f3ActualizarOutbox(op);
     if(op.session) await f3AsegurarSesionRemota(op.session,op);
@@ -2507,12 +2538,14 @@ async function f3ProcesarUna(op){
       if(bloqueante){op.estado='esperando_excepcion_v4';op.ultimoError='F3_CIERRE_BLOQUEADO_POR_DIVERGENCIA_PREVIA';await f3ActualizarOutbox(op);return false;}
     }
     const data=await f3EnviarOperacion(op);
+    if(syncScope===f3SyncScope())f3SyncOk();
     op.estado='confirmado_v4';op.confirmedAt=new Date().toISOString();op.resultado=clonarLocal(data);op.ultimoError=null;op.nextAttemptAt=null;
     f3MarcarCierreConfirmado(op);
     await f3ActualizarOutbox(op);
     if(String(op.operationType||'').startsWith('maestro_')) await f3ReactivarDependenciasPorMaestro(op);
     return true;
   }catch(e){
+    if(syncScope===f3SyncScope())f3SyncFallo(e);
     op.intentos=(Number(op.intentos)||0)+1;op.ultimoError=f3MensajeError(e);
     if(f3EsLicencia(e)){
       op.estado='pausado_licencia_v4';op.nextAttemptAt=null;
@@ -2524,7 +2557,7 @@ async function f3ProcesarUna(op){
     }else if(f3EsDependencia(e)){
       if(op.intentos>=F3_MAX_RETRY_ATTEMPTS) f3AgotarReintentos(op,op.ultimoError);
       else {op.estado='esperando_dependencia_v4';op.nextAttemptAt=new Date(Date.now()+30000).toISOString();}
-    }else if(f3EsRed(e)||f3EsCausalReintentable(e)){
+    }else if(f3EsRed(e)||f3SyncEsTransitorio(e)||f3EsCausalReintentable(e)){
       if(op.intentos>=F3_MAX_RETRY_ATTEMPTS) f3AgotarReintentos(op,op.ultimoError);
       else {op.estado='reintento_v4';op.nextAttemptAt=new Date(Date.now()+f3Backoff(op.intentos)).toISOString();}
     }else if(op.intentos>=F3_MAX_GENERIC_ATTEMPTS){
@@ -2540,11 +2573,18 @@ async function f3ProcesarUna(op){
 async function f3ProcesarOutbox({allowHidden=false}={}){
   if(typeof fiadoCorreccionActiva!=='undefined'&&fiadoCorreccionActiva||typeof fiadoHayCorreccionPendiente==='function'&&fiadoHayCorreccionPendiente())return false;
   if(f61SesionCerrada||!f3Activo()||!enLinea||(!allowHidden&&document.hidden)) return false;
+  if(f3SyncPausa())return false;
   if(f3Procesando){
     f3DrainPendiente=true;
     f3DrainPendienteAllowHidden=f3DrainPendienteAllowHidden||allowHidden;
     return false;
   }
+  if(typeof f32Descargando!=='undefined'&&f32Descargando||typeof f32HayPullPendiente==='function'&&f32HayPullPendiente()&&!f32Procesando){
+    f3DrainPendiente=true;f3DrainPendienteAllowHidden=f3DrainPendienteAllowHidden||allowHidden;
+    if(typeof f32DespertarPendiente==='function')f32DespertarPendiente();
+    return false;
+  }
+  const syncScope=f3SyncScope();
   f3Procesando=true;
   try{
     await esperarPersistenciaLocal();
@@ -2558,6 +2598,7 @@ async function f3ProcesarOutbox({allowHidden=false}={}){
       // Orden causal por stream: si la primera operación todavía está en backoff,
       // ninguna posterior de esa misma caja la adelanta.
       for(const candidato of arr){
+        if(f61SesionCerrada||!enLinea||!f3Activo()||syncScope!==f3SyncScope()||f3SyncPausa())break;
         if(candidato.nextAttemptAt&&Date.parse(candidato.nextAttemptAt)>Date.now())break;
         if(procesadas>=30){quedanListas=true;break;}
         procesadas++;
@@ -2569,7 +2610,9 @@ async function f3ProcesarOutbox({allowHidden=false}={}){
     return true;
   }finally{
     f3Procesando=false;
-    if(f3DrainPendiente){
+    if(typeof f32HayPullPendiente==='function'&&f32HayPullPendiente()){
+      f32DespertarPendiente();
+    }else if(f3DrainPendiente){
       const kickAllowHidden=f3DrainPendienteAllowHidden;
       f3DrainPendiente=false;
       f3DrainPendienteAllowHidden=false;
@@ -13711,51 +13754,98 @@ if(typeof module!=='undefined'&&module.exports){
 const F32_POLL_MS=15000;
 let f32Timer=null;
 let f32Procesando=false;
+let f32Descargando=false;
+let f32Habilitado=false,f32Generacion=0,f32PendienteScope='';
 
 // Instala aislamiento de turno por device y contador por caja antes del primer pull operacional.
 f32bInstalarCompatMulticaja();
 
+function f32HayPullPendiente(){
+  if(f61SesionCerrada||!enLinea||document.hidden||!f3Activo())return false;
+  if(typeof stockAjustePendienteUX!=='undefined'&&stockAjustePendienteUX)return false;
+  if(typeof fiadoCorreccionActiva!=='undefined'&&fiadoCorreccionActiva||typeof fiadoHayCorreccionPendiente==='function'&&fiadoHayCorreccionPendiente())return false;
+  return !!f32PendienteScope&&f32PendienteScope===f3SyncScope();
+}
+function f32Planificar(ms=F32_POLL_MS){
+  if(!f32Habilitado)return;
+  if(f32Timer)clearTimeout(f32Timer);
+  const generacion=f32Generacion,scope=f3SyncScope(),restante=Math.max(0,f3SyncEstado().hasta-Date.now());
+  f32Timer=setTimeout(async()=>{
+    if(generacion!==f32Generacion)return;
+    f32Timer=null;
+    if(scope!==f3SyncScope()){f32DetenerPull();return;}
+    try{await f32SincronizarAhora();}catch(e){console.warn('F3.2 pull:',e);}
+    finally{if(generacion===f32Generacion&&f32Habilitado&&!f32Timer)f32Planificar();}
+  },Math.max(ms,restante));
+}
+function f32DespertarPendiente(){
+  if(f32HayPullPendiente()&&!f32Descargando)f32Planificar(typeof f3Procesando!=='undefined'&&f3Procesando?1000:0);
+}
 async function f32SincronizarAhora(opts={}){
   if(typeof stockAjustePendienteUX!=='undefined'&&stockAjustePendienteUX)return {ok:false,skip:true,reason:'stock-adjustment'};
   if(typeof fiadoCorreccionActiva!=='undefined'&&fiadoCorreccionActiva||typeof fiadoHayCorreccionPendiente==='function'&&fiadoHayCorreccionPendiente())return {ok:false,skip:true,reason:'fiado-correction'};
-  if(f32Procesando||!f3Activo()||!enLinea||document.hidden) return {ok:false,skip:true};
-  if(typeof f3Procesando!=='undefined'&&f3Procesando) return {ok:false,skip:true,reason:'push-running'};
-  f32Procesando=true;
+  if(f61SesionCerrada||!f3Activo()||!enLinea||document.hidden)return {ok:false,skip:true,reason:'inactive'};
+  if(f32Procesando)return {ok:false,skip:true,reason:'pull-running'};
+  if(f3SyncPausa()){f32Planificar();return {ok:false,skip:true,reason:'backend-backoff'};}
+  if(typeof f3Procesando!=='undefined'&&f3Procesando){
+    f32PendienteScope=f3SyncScope();f32Planificar(1000);
+    return {ok:false,skip:true,reason:'push-running'};
+  }
+  const generacion=f32Generacion,scope=f3SyncScope(),esperabaPush=f32HayPullPendiente();
+  f32PendienteScope='';f32Procesando=true;
   try{
-    // Push primero: reduce la ventana en la que un eco propio puede llegar antes del ACK local.
-    await f3ProcesarOutbox();
-    if(typeof f3Procesando!=='undefined'&&f3Procesando) return {ok:false,skip:true,reason:'push-running'};
-    return await f32PullV4(opts);
-  }finally{f32Procesando=false;}
+    // Si ya esperó un push, ceder al pull antes de drenar más escrituras: evita inanición.
+    if(!esperabaPush)await f3ProcesarOutbox();
+    if(scope!==f3SyncScope()||f61SesionCerrada||!enLinea||!f3Activo()||document.hidden)return {ok:false,skip:true,reason:'inactive'};
+    if(typeof f3Procesando!=='undefined'&&f3Procesando){f32PendienteScope=scope;return {ok:false,skip:true,reason:'push-running'};}
+    if(f3SyncPausa())return {ok:false,skip:true,reason:'backend-backoff'};
+    f32Descargando=true;
+    const result=await f32PullV4(opts);
+    if(scope===f3SyncScope()&&result&&result.ok===true)f3SyncOk();
+    return result;
+  }catch(e){if(scope===f3SyncScope())f3SyncFallo(e);throw e;}
+  finally{
+    f32Descargando=false;f32Procesando=false;
+    if(generacion===f32Generacion&&scope===f3SyncScope()){
+      f32Planificar(f32HayPullPendiente()?1000:F32_POLL_MS);
+      if(f3DrainPendiente&&!f32HayPullPendiente()&&!f3SyncPausa()&&!f61SesionCerrada&&enLinea){
+        const allowHidden=f3DrainPendienteAllowHidden;f3DrainPendiente=false;f3DrainPendienteAllowHidden=false;
+        queueMicrotask(()=>f3ProcesarOutbox({allowHidden}).catch(e=>console.warn('F3 drain tras pull:',e)));
+      }
+    }
+  }
 }
-function f32DetenerPull(){if(f32Timer){clearInterval(f32Timer);f32Timer=null;}}
+function f32DetenerPull(){
+  f32Habilitado=false;f32Generacion++;f32PendienteScope='';
+  if(f32Timer){clearTimeout(f32Timer);f32Timer=null;}
+}
 function f32ProgramarPull(){
   f32DetenerPull();
-  if(f3Activo()) f32Timer=setInterval(()=>{f32SincronizarAhora().catch(e=>console.warn('F3.2 pull:',e));},F32_POLL_MS);
+  if(f3Activo()&&!f61SesionCerrada){f32Habilitado=true;f32Planificar();}
 }
 
 const f32F3InicializarBase=f3Inicializar;
 f3Inicializar=async function(...args){
   const ok=await f32F3InicializarBase.apply(this,args);
-  if(ok){f32bInstalarCompatMulticaja();f32ProgramarPull();if(enLinea)setTimeout(()=>f32SincronizarAhora().catch(e=>console.warn('F3.2 inicial:',e)),600);}
+  if(ok){f32bInstalarCompatMulticaja();f32ProgramarPull();if(enLinea)f32Planificar(600);}
   else f32DetenerPull();
   return ok;
 };
 const f32F3ActivarShadowBase=f3ActivarShadow;
 f3ActivarShadow=async function(...args){
   const r=await f32F3ActivarShadowBase.apply(this,args);f32bInstalarCompatMulticaja();f32ProgramarPull();
-  if(enLinea)setTimeout(()=>f32SincronizarAhora().catch(e=>console.warn('F3.2 activar:',e)),100);return r;
+  if(enLinea)f32Planificar(100);return r;
 };
 const f32F3DesactivarShadowBase=f3DesactivarShadow;
 f3DesactivarShadow=async function(...args){f32DetenerPull();return f32F3DesactivarShadowBase.apply(this,args);};
 
-window.addEventListener('online',()=>{if(!f3Activo())return;f32ProgramarPull();setTimeout(()=>f32SincronizarAhora().catch(e=>console.warn('F3.2 online:',e)),900);});
-window.addEventListener('visibilitychange',()=>{if(!document.hidden&&f3Activo()&&enLinea)f32SincronizarAhora().catch(e=>console.warn('F3.2 visible:',e));});
+window.addEventListener('online',()=>{if(!f3Activo()||f61SesionCerrada)return;f32ProgramarPull();f32Planificar(900);});
+window.addEventListener('visibilitychange',()=>{if(!document.hidden&&f3Activo()&&enLinea&&!f61SesionCerrada){if(!f32Habilitado)f32ProgramarPull();f32Planificar(100);}});
 
 window.MiComercioF32={
   version:F32B_VERSION,sliceA:F32_VERSION,sliceB:F32B_VERSION,
   sync:f32SincronizarAhora,pull:f32PullV4,pullMaestros:f32PullMaestrosV4,pullOperaciones:f32PullOperacionesV4,
-  estado:()=>clonarLocal(f32bEstado()),programar:f32ProgramarPull,detener:f32DetenerPull
+  estado:()=>clonarLocal(f32bEstado()),diagnostico:()=>{const st=f3SyncEstado();return {fallosTransitorios:st.fallos,reintentarEn:st.hasta||null,motivo:st.motivo,pausas:st.pausas,pullPendiente:f32HayPullPendiente(),descargando:f32Descargando};},programar:f32ProgramarPull,detener:f32DetenerPull
 };
 if(window.MiComercioF3){
   window.MiComercioF3.pullMaestros=f32PullMaestrosV4;

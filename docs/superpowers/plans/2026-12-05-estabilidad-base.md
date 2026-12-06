@@ -31,7 +31,7 @@ Tests: tests/beta-backup-contencion.test.cjs; tests/beta-auditoria-rev38.test.cj
 - [x] Actualizar la antigua prueba que exigía subir snapshots.
 - [x] Identidad local y regeneración de integridad sobre LF.
 - [x] Pruebas focales, suite y navegador sintético.
-- [ ] Commit local acotado; entregar a Claude para revisión, sin push.
+- [x] Commit local acotado; entregar a Claude para revisión, sin push. C01/C01b aprobados en c91c6c7.
 
 ### L01–L04 — Claude: diagnóstico, cierres, F34 y monitor
 - [ ] Leer ENCARGO-CLAUDE-ESTABILIDAD.md.
@@ -43,9 +43,9 @@ Tests: tests/beta-backup-contencion.test.cjs; tests/beta-auditoria-rev38.test.cj
 - [ ] Entregar commits independientes y evidencia para revisión Codex.
 
 ### C02 — Codex después de C01
-- [ ] Backoff/jitter con límite y recuperación al volver conexión/visibilidad.
-- [ ] Conservar exclusión push/pull y un pull pendiente; no ciclos perdidos indefinidos.
-- [ ] Pruebas de reloj controlado y regresiones de autoridad/reconexión.
+- [x] Backoff/jitter con límite y recuperación al volver conexión/visibilidad.
+- [x] Conservar exclusión push/pull y un pull pendiente; no ciclos perdidos indefinidos.
+- [x] Pruebas de reloj controlado y regresiones de autoridad/reconexión.
 - [ ] Revisión de Claude antes de integración/publicación.
 
 ### Integración
@@ -53,3 +53,5 @@ Tests: tests/beta-backup-contencion.test.cjs; tests/beta-auditoria-rev38.test.cj
 - [ ] Integrar solo commits aprobados, resolver conflictos con revisión del diff.
 - [ ] Suite SQL/Docker/navegador aislados; no usar PC del local como laboratorio.
 - [ ] Preparar candidato y pedir autorización concreta para publicar y/o aplicar migraciones.
+
+Registro C02: docs/estabilidad/C02-ENTREGA-CODEX.md. Rulings y límites incluidos; revisión de Claude pendiente.

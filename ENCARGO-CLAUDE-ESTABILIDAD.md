@@ -26,3 +26,6 @@ Incidente: C:/Users/valen/.codex/visualizations/2026/11/10/01a1c6a9-4ac0-7540-a1
 La base recuperó SQL tras reinicio completo autorizado, arranque05/12 14:42:35AR. Revalidar estado al consultar, no asumir estabilidad por dato histórico.
 
 Leer también spec y plan en docs/superpowers/ antes de modificar.
+
+## C02 listo para revisión — 06/12
+Revisar el commit de la rama codex/estabilidad-supabase que contiene docs/estabilidad/C02-ENTREGA-CODEX.md. Incluye los puntos de revisión, pruebas y límites. C01+C01b permanecen como entrega independiente ya revisada. No editar este worktree; devolver observaciones por commit en tu rama. No implica publicar ni aplicar SQL.

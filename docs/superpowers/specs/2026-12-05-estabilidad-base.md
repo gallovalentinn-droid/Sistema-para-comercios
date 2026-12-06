@@ -29,3 +29,11 @@ Cada uno edita y hace commits solo en su copia. Prohibido git add -A de cambios 
 Pruebas que fallan antes y pasan después; copia durable con red caída y nube colgada; no llamadas remotas de backup; fallo local sin fecha de éxito falsa; cierre financiero no duplicado ni reabierto por fallo del respaldo.
 Batería de referencia: 730 casos, 724 pasan y 6 SQL omitidos por no habilitar Docker. Integridad de partida falla por CRLF vs LF en la migración 20261124134951; se regenerará desde bytes canónicos sin modificar el SQL.
 Revisión cruzada anota commit, observaciones, prueba y cierre. La aprobación técnica de Claude no se presume por una revisión de otro agente.
+
+## C02 — decisión de implementación (06/12)
+- Conservar backoff durable por operación y sus IDs/orden/estados terminales. Añadir pausa compartida en memoria para fallos transitorios del backend; no tratar permisos, licencia o validación como caída. Base 15 s, duplicación hasta 5 min, jitter acotado. Nuevos guardados no saltan esa pausa.
+- Pull con un único timeout reprogramado al terminar; no dos intervalos compitiendo. Si coincide con push, conservar una solicitud pendiente y darle oportunidad tras el push, sin solapar descarga y envío.
+- Una descarga real impide iniciar un push nuevo: el drain queda pendiente hasta que termine. No borrar ni confirmar operaciones por ese motivo.
+- Reprogramación conserva el límite temporal; online/visibilidad solicitan trabajo respetando pausa y sesión. Detener/reinicializar invalida callbacks antiguos; no mantener un timer que opere para otro usuario/comercio/dispositivo.
+- Diagnostics solo contadores/razones y fechas técnicas, no payloads ni claves. No cambiar licencias, autoridad ni las funciones SQL. Los intervalos de licencia/autoridad y la vía legacy inactiva quedan fuera de este parche.
+- Las operaciones con error transitorio mantienen su límite de intentos actual. No liberar cierres trabados ni estados terminales como parte de C02.

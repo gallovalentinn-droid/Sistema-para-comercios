@@ -37,3 +37,6 @@ Claude aprobó C01b (489816a) en c91c6c7. Codex revisó su entrega 135c59d: ver 
 
 ## Cierre de revisión R1–R5
 Revisado Claude 609869e: puntos cerrados en local; ver docs/estabilidad/REVISION-L02-L04-CODEX-R2.md. Aprobación técnica de propuestas para despliegue controlado, no activación. F34 requiere un solo despliegue a la vez; la transacción no serializa DDL concurrente. Verificación propia: 23 pruebas pasan, una SQL omitida, y comprobación SQL independiente en PostgreSQL 18.4. Sin producción. C02 sigue pendiente.
+
+## C02 implementado — 06/12
+Control de backoff compartido, pull retenido y coordinación push/pull en local. Ver docs/estabilidad/C02-ENTREGA-CODEX.md. Resultado final: 759 casos, 753 pasan, 6 SQL/Docker omitidos; seis recorridos de navegador aprobados; integridad 50. Edición local r3. Revisión de Claude pendiente antes de integrar C02; C01+C01b ya aprobados siguen siendo publicables por separado con autorización. No hubo publicación, SQL ni otras modificaciones de producción. La entrega documental 3fe84ee de Claude fue contrastada: solo documentación/comentarios.
