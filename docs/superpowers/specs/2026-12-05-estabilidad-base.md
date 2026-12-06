@@ -39,3 +39,5 @@ Revisión cruzada anota commit, observaciones, prueba y cierre. La aprobación t
 - Las operaciones con error transitorio mantienen su límite de intentos actual. No liberar cierres trabados ni estados terminales como parte de C02.
 
 Ruling H1–H3 (06/12): preservar HTTP5xx en el transporte de REST antes del SDK; exclusión de envío acotada a20s, no cancelación de la lectura; un pull deshabilitado no retiene el drain. Ver docs/estabilidad/C02B-RESPUESTA-H1-H3.md para límites y pruebas.
+
+Ruling H4 (06/12): distinguir el alcance del fallo. SQLSTATE 57014/40001/40P01/55P03 reintentan esa operación sin abrir la pausa global; errores genéricos como XX000 conservan el presupuesto genérico de 3 intentos. Señales de conexión/recursos/servidor no disponible y 5xx sin detalle mantienen el backoff compartido. Al vencer, una lectura elegible tiene turno antes del siguiente envío. Si falla vuelve a pausar; si se cuelga conserva el límite de 20 s de exclusión. Este cambio no recupera ni descarta cierres históricos y no demuestra la causa de la caída.

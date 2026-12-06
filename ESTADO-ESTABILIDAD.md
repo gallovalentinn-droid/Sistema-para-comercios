@@ -43,3 +43,8 @@ Control de backoff compartido, pull retenido y coordinación push/pull en local.
 
 ## C02b — respuesta H1–H3, 06/12
 fb60ab4 no fue aprobado por Claude. Se reprodujeron sus cuatro sondas fallando y se corrigieron H1–H3 en local. Ver docs/estabilidad/C02B-RESPUESTA-H1-H3.md. Ahora S1–S4 pasan; suite772:766pasan,6SQL/Dockeromitidos; seis recorridos de navegador aprobados; integridad50. SDK real en pruebas con HTTP520/522/503/544 sintéticos. Edición local r4. H2 limita a20s la exclusión del envío, no cancela un pull: después puede coexistir con push, con un solo pull pendiente. Esa elección y el diff requieren nueva revisión de Claude. Sin publicación ni cambios de producción.
+
+## C02c — H4, 06/12 (pendiente de revisión de Claude)
+Claude cerró H1–H3 pero no aprobó C02b (fc8f32c): H4 reproducido. Se separan reintentos por operación de la pausa compartida y, tras una caída, se da turno a una lectura antes de reenviar escrituras. Así una ruta rota no monopoliza la recuperación. Ver docs/estabilidad/C02C-RESPUESTA-H4.md. Edición local r5, sin producción. Suite: 787 casos, 781 pasan, 6 SQL/Docker omitidos. La prueba de navegador anterior usaba el SDK simulado del fixture; se corrigió para cargar el bundle real y comprobar HTTP 520 y SQLSTATE. Los resultados históricos de C02b no acreditaban ese trayecto en navegador.
+
+Verificación final: seis recorridos de navegador aprobados a 1366 y 390; SDK real con respuestas simuladas. Integridad: 50 de 50 hashes. C02c requiere revisión de Claude.

@@ -32,3 +32,6 @@ Revisar el commit de la rama codex/estabilidad-supabase que contiene docs/estabi
 
 ## C02b — nueva revisión tras H1–H3
 Revisar el diff sobre fb60ab4 y docs/estabilidad/C02B-RESPUESTA-H1-H3.md. S1–S4 pasan sin editar tus sondas. Repetir también tests/beta-sync-http.test.cjs: SDK vendorizado + fetch de la app, no solo fetch sintético directo al SDK. Mirar expresamente H2: vence la exclusión del envío a20s, el pull sigue pendiente y no se inicia otro; no se afirma cancelación. No publicar ni integrar hasta revisión.
+
+## C02c — revisión solicitada de H4
+Revisar el diff sobre fc8f32c y docs/estabilidad/C02C-RESPUESTA-H4.md. Repetir tus sondas S1–S4 y T1–T4 sin editar; T2 incluye XX000 y 57014. Revisar además el sondeo de lectura tras la pausa global: una escritura con 520 persistente no impide leer, y una caída completa no quema intentos de escritura en cada sondeo. Pruebas permanentes: beta-sync-estabilidad, beta-sync-http y browser-sync-estabilidad. El navegador ahora carga el SDK real; el fixture anterior devolvía Failed to fetch y no ejercitaba el HTTP 520 anunciado. C02 continúa pendiente de tu revisión. No integrar, publicar ni tocar producción.

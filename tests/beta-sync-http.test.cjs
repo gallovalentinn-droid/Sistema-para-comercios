@@ -34,3 +34,9 @@ test('una respuesta exitosa mantiene datos y no recibe marcas de error',async()=
  const {sdk}=await client(200,JSON.stringify({id:'saved',ok:true}),'application/json');const r=await sdk.rpc('registrar_venta_v4',{});
  assert.equal(r.error,null);assert.deepEqual(JSON.parse(JSON.stringify(r.data)),{id:'saved',ok:true});
 });
+
+for(const [code,retry,global] of [['XX000',false,false],['54001',false,false],['57014',true,false],['40001',true,false],['40P01',true,false],['55P03',true,false],['53300',true,true],['08006',true,true],['57P01',true,true]])test('H4 SDK: conservar alcance del error '+code+' incluso en el Error de texto del pull',async()=>{
+ const {c,sdk}=await client(500,JSON.stringify({code,message:'timeout de prueba'}),'application/json');const r=await sdk.rpc('registrar_venta_v4',{});
+ const lossy=new Error('F5_PROJECTION:'+r.error.message);
+ for(const e of [r.error,lossy]){assert.equal(c.f3SyncEsTransitorio(e),retry,JSON.stringify(e));assert.equal(c.f3SyncEsTransitorio(e,{soloCaida:true}),global,JSON.stringify(e));}
+});

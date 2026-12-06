@@ -2,13 +2,13 @@
   "version": "6.0.0-f6-rc2",
   "packageRevision": 110,
   "algorithm": "sha256",
-  "generatedAt": "2026-12-06-estabilidad-local-r4",
+  "generatedAt": "2026-12-06-estabilidad-local-r5",
   "files": {
     "index.html": "c4bb7779a0f21e2e440ace0d437dd43e2a740c88fa7d57928bad07cbbc41b05a",
     "REV31-MIGRACION.sql": "1669ff5bace77535c9b3f0e1e902a5d5138ce9f8ccd03f87414e257c270af8b5",
-    "beta/index.html": "7613f95b47b25f6e9f7c2c8d2ad3ce2ea94883b67cc57be72623ba58fceafa22",
+    "beta/index.html": "5b7e340613ab1053fb142a56eef07180fc3d529de5760bfc4cadf08c95f93072",
     "REV52-CAJA-TRASPASO.sql": "5d5e1edb0817c51b75c4c5759cf11fb039fbfe2caeaf12bc3b1898442470f9c1",
-    "beta/sw.js": "9cc18693274ed22a89c114552b2fd774860e3ffef9d8e60262868416a563ef3e",
+    "beta/sw.js": "180dd503ed28f2b72313f8e38721e26c95ae6821dc31c00fd5cd151fd9d490ac",
     "beta/vendor/supabase-js-2.112.3.min.js": "cf529fe8980cbe6f2dd3e3930ecf96352ed3d3d71233b6760e4f927f89b94b9f",
     "beta/vendor/xlsx-0.18.5.full.min.js": "c9506197caf809a075b6dee1da0d36fb19da7158ffe8a88e7b0c96c5d8623c99",
     "beta/vendor/LICENSE-xlsx-0.18.5.txt": "4d2a38ac35cda06a555c84074a819d413339cd3691b822cae50f8f322fe01f64",
@@ -55,5 +55,5 @@
     "supabase/migrations/20261124134951_presentaciones_mismo_peso.sql": "8778aad5ec44cf3bce4b0c9efb9870bd97e3f7a43644a2989f7d49a6d6e2507a",
     "supabase/migrations/20261125032029_cobro_transferencia_configurable.sql": "31cd874fa33e95a61a6363863722fd52886bf9bb7c78d89b2e95caaaa89eb849"
   },
-  "packageEdition": "2026-12-06-estabilidad-local-r4"
+  "packageEdition": "2026-12-06-estabilidad-local-r5"
 }

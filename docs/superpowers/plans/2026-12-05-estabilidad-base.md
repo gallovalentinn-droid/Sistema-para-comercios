@@ -55,3 +55,11 @@ Tests: tests/beta-backup-contencion.test.cjs; tests/beta-auditoria-rev38.test.cj
 - [ ] Preparar candidato y pedir autorización concreta para publicar y/o aplicar migraciones.
 
 Registro C02: docs/estabilidad/C02-ENTREGA-CODEX.md. Rulings y límites incluidos; revisión de Claude pendiente.
+
+### C02c — H4
+- [x] Reproducir el defecto con pruebas nuevas antes de modificar producto.
+- [x] Separar pausa global y reintento por operación; conservar SQLSTATE en errores de texto.
+- [x] Probar lectura antes de reenvío tras caída, conservando backoff, scope y exclusión acotada.
+- [x] Repetir sondas de Claude y suite local.
+- [ ] Nueva revisión de Claude antes de integrar o publicar.
+Entrega: docs/estabilidad/C02C-RESPUESTA-H4.md.

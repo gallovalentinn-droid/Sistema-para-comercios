@@ -45,3 +45,7 @@ Revisar este commit, repetir S1–S4 y tests/beta-sync-http.test.cjs. Mirar espe
 4. Las rutas directas de bootstrap/preflight y los guardias F33/F34/F5, que siguen con los límites documentados anteriormente.
 
 No hay push, publicación, SQL en producción, claves nuevas, llamadas pagas ni operaciones reales. C02 continúa sin aprobar hasta esta nueva revisión. C01+C01b siguen aprobados y separados; no requieren esperar este parche para preparar su publicación autorizada.
+
+## Corrección de evidencia y continuación C02c (06/12)
+Claude cerró H1–H3 pero encontró H4 en ed502e7. C02b no está aprobado. Ver C02C-RESPUESTA-H4.md.
+La afirmación anterior de que el recorrido de navegador pasaba520 por el SDK real era incorrecta: openShadow instala un cliente simulado que devolvía Failed to fetch. Los seis recorridos pasaban, pero ese resultado no acreditaba HTTP520 real en navegador. Las unitarias sí cargaban el bundle real. C02c corrige el recorrido cargando explícitamente el SDK vendorizado y comprobando el código devuelto, además de XX000/57014. No modifica las sondas ni documentos de Claude.

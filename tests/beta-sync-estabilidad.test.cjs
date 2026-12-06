@@ -150,3 +150,48 @@ test('H3: una solicitud manual con timer apagado no retiene nuevos envíos',asyn
  assert.equal((await h.c.f32SincronizarAhora()).reason,'push-running');await h.advance(1001);await pending;
  const before=h.calls.filter(x=>x[0]==='push').length;await h.advance(300000);assert(h.calls.filter(x=>x[0]==='push').length>before);
 });
+
+test('H4: los SQLSTATE de una operación no pausan el dispositivo; deterministas vuelven a tres intentos',()=>{
+ const h=harness();
+ for(const code of ['57014','40001','40P01','55P03']){
+  const e={code,status:500,message:'C02_HTTP_500: timeout'};
+  assert.equal(h.c.f3SyncEsTransitorio(e),true,code);
+  assert.equal(h.c.f3SyncEsTransitorio(e,{soloCaida:true}),false,code);
+  assert.equal(h.c.f3SyncFallo(e),false,code);
+ }
+ for(const code of ['XX000','P0002','P0004','54001','55000','25P02','2D000','38000','39000','3B001']){
+  const e={code,status:500,message:'C02_HTTP_500: timeout'};
+  assert.equal(h.c.f3SyncEsTransitorio(e),false,code);assert.equal(h.c.f3SyncFallo(e),false,code);
+ }
+ assert.equal(h.c.f3SyncPausa(),false);
+});
+for(const code of ['XX000','57014'])test('H4: una operación persistente '+code+' no detiene un pull sano ni otra caja',async()=>{
+ const h=harness();let attempts=0;
+ const op=realOperation(h,async o=>{if(o.operationId==='healthy')return {id:'saved'};attempts++;throw {code,status:500,message:'C02_HTTP_500: canceling statement due to statement timeout'};});
+ Object.assign(op,{schemaVersion:4,streamKey:'cash'});
+ const other={...op,operationId:'healthy',streamKey:'other-cash',estado:'pendiente_v4'};
+ h.c.f3LeerOutbox=async()=>[op,other];h.c.f3ProgramarProcesador();h.c.f32ProgramarPull();await h.advance(60000);
+ assert.equal(other.estado,'confirmado_v4');assert(h.calls.filter(x=>x[0]==='pull').length>=2);
+ if(code==='XX000'){assert.equal(attempts,3);assert.equal(op.estado,'dead_letter_v4');}
+ await h.advance(3540000);assert(h.calls.filter(x=>x[0]==='pull').length>=60);
+});
+test('H4: un gateway roto en una ruta permite sondear un pull sano antes de reintentar esa ruta',async()=>{
+ const h=harness();let writes=0;
+ const op=realOperation(h,async()=>{writes++;throw {status:520,message:'C02_HTTP_520'};});Object.assign(op,{schemaVersion:4,streamKey:'cash'});
+ h.c.f3LeerOutbox=async()=>[op];h.c.f3ProgramarProcesador();h.c.f32ProgramarPull();await h.advance(300000);
+ assert(h.calls.filter(x=>x[0]==='pull').length>=5,JSON.stringify(h.calls));assert(writes>1);
+});
+test('H4: backend totalmente caído usa sondeos espaciados sin gastar intentos de escritura en cada sondeo',async()=>{
+ const h=harness({failPull:true});let writes=0;
+ const op=realOperation(h,async()=>{writes++;throw {status:520,message:'C02_HTTP_520'};});Object.assign(op,{schemaVersion:4,streamKey:'cash'});
+ h.c.f3LeerOutbox=async()=>[op];h.c.f3ProgramarProcesador();h.c.f32ProgramarPull();await h.advance(1800000);
+ assert.equal(writes,1);assert.equal(op.intentos,1);assert(h.calls.filter(x=>x[0]==='pull').length<=12);
+});
+
+
+test('H4: un sondeo colgado conserva el límite de veinte segundos para los envíos',async()=>{
+ const h=harness({pullHang:true});h.c.f3SyncFallo({status:503});
+ h.c.f3ProgramarProcesador();h.c.f32ProgramarPull();await h.advance(60000);
+ assert.equal(h.calls.filter(x=>x[0]==='pull').length,1);
+ assert(h.calls.some(x=>x[0]==='push'));assert.equal(h.eval('f32Descargando'),false);
+});

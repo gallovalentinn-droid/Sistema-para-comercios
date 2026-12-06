@@ -1,13 +1,17 @@
 const assert=require('node:assert/strict');
+const fs=require('node:fs'),path=require('node:path');
 const {openShadow}=require('./browser-fixture/shadow.cjs');
 async function main(){
  const width=Number(process.env.WIDTH)||1366,h=await openShadow({width,height:1000}),p=h.page;
  try{
+  await p.addScriptTag({content:fs.readFileSync(path.resolve(__dirname,'../beta/vendor/supabase-js-2.112.3.min.js'),'utf8')});
+  await p.evaluate(()=>{globalThis.__sdk=window.supabase.createClient(SUPABASE_URL,SUPABASE_ANON_KEY,{global:{fetch:f6FetchArranque},db:{retry:false},auth:{persistSession:false,autoRefreshToken:false,detectSessionInUrl:false}});});
   await p.evaluate(()=>{
    if(f3Timer){clearInterval(f3Timer);f3Timer=null;}f32DetenerPull();f3SyncOk();enLinea=true;
    f33EstadoLicencia=()=>({puedeOperar:true,online:true});
    globalThis.__c02={pushes:0,pulls:0,activePush:0,activePull:0,overlap:0};
    globalThis.__rows=[{operationId:'synthetic-1',schemaVersion:4,comercioId:f3Estado.comercioId,streamKey:'cash',estado:'pendiente_v4',localSeq:1}];
+   globalThis.__realProcesarUna=f3ProcesarUna;
    f3LeerOutbox=async()=>__rows;f3LimpiarConfirmados=async()=>{};
    f3ProcesarUna=async op=>{if(__c02.activePull)__c02.overlap++;__c02.activePush++;__c02.pushes++;await new Promise(r=>setTimeout(r,250));op.estado='confirmado_v4';__c02.activePush--;return true;};
    f32PullV4=async()=>{if(__c02.activePush)__c02.overlap++;__c02.pulls++;return {ok:true};};
@@ -30,14 +34,37 @@ async function main(){
    const originalFetch=window.fetch;f6TerminarArranque();
    window.fetch=async(input,init)=>String(input&&input.url||input).includes('/rest/v1/rpc/c02_probe')
      ? new Response('error code: 520',{status:520,headers:{'content-type':'text/plain'}}):originalFetch(input,init);
-   f32PullV4=async()=>{const r=await sb.rpc('c02_probe',{});if(r.error)throw new Error('F5_PROJECTION:'+r.error.message);return {ok:true};};
+   f32PullV4=async()=>{const r=await __sdk.rpc('c02_probe',{});if(r.error){globalThis.__http520code=r.error.code;throw new Error('F5_PROJECTION:'+r.error.message);};return {ok:true};};
    try{await f32SincronizarAhora();}catch(_){}finally{window.fetch=originalFetch;}
    __rows.push({operationId:'synthetic-3',schemaVersion:4,comercioId:f3Estado.comercioId,streamKey:'cash',estado:'pendiente_v4',localSeq:3});
    const before=__c02.pushes;await f3ProcesarOutbox({allowHidden:true});
    const diag=window.MiComercioF32.diagnostico();f32DetenerPull();
-   return {overlap:__c02.overlap,pullRecovered:__c02.pulls>=2,heldOnOutage:before===__c02.pushes,pending:__rows.at(-1).estado,failures:diag.fallosTransitorios};
+   return {httpCode:__http520code,overlap:__c02.overlap,pullRecovered:__c02.pulls>=2,heldOnOutage:before===__c02.pushes,pending:__rows.at(-1).estado,failures:diag.fallosTransitorios};
   });
-  assert.equal(result.overlap,0);assert.equal(result.pullRecovered,true);assert.equal(result.heldOnOutage,true);assert.equal(result.pending,'pendiente_v4');assert.equal(result.failures,1);
+  assert.equal(result.httpCode,'C02_HTTP_520');assert.equal(result.overlap,0);assert.equal(result.pullRecovered,true);assert.equal(result.heldOnOutage,true);assert.equal(result.pending,'pendiente_v4');assert.equal(result.failures,1);
+  const h4=await p.evaluate(async()=>{
+   f3SyncOk();f32ProgramarPull();
+   const stubProcesarUna=f3ProcesarUna,originalFetch=window.fetch;
+   f3ProcesarUna=__realProcesarUna;
+   f3AsegurarSesionRemota=async()=>{};f3DependenciasDetalle=async()=>({ok:true});f3ActualizarOutbox=async()=>{};
+   let code='XX000',pulls=0;
+   window.fetch=async(input,init)=>String(input&&input.url||input).includes('/rest/v1/')
+     ?new Response(JSON.stringify({code,message:'timeout de la operación'}),{status:500,headers:{'content-type':'application/json'}}):originalFetch(input,init);
+   f3EnviarOperacion=async op=>{if(op.operationId==='healthy')return {id:'saved'};const r=await __sdk.rpc('c02_poison',{});if(r.error)throw r.error;return r.data;};
+   f32PullV4=async()=>{pulls++;return {ok:true};};
+   const cases=[];
+   try{
+    for(code of ['XX000','57014']){
+     __rows=[{operationId:'poison',operationType:'registrar_venta_v4',schemaVersion:4,comercioId:f3Estado.comercioId,streamKey:'cash',estado:'pendiente_v4',localSeq:1,payload:{}},
+      {operationId:'healthy',operationType:'registrar_venta_v4',schemaVersion:4,comercioId:f3Estado.comercioId,streamKey:'other-cash',estado:'pendiente_v4',localSeq:1,payload:{}}];
+     const before=pulls;await f32SincronizarAhora();
+     cases.push({code,error:__rows[0].ultimoError,pulled:pulls===before+1,healthy:__rows[1].estado==='confirmado_v4',poisonRetained:__rows[0].estado==='reintento_v4',paused:f3SyncPausa()});
+    }
+   }finally{window.fetch=originalFetch;f3ProcesarUna=stubProcesarUna;f32DetenerPull();}
+   __rows=[{operationId:'synthetic-hang',schemaVersion:4,comercioId:f3Estado.comercioId,streamKey:'cash',estado:'pendiente_v4',localSeq:4}];
+   return cases;
+  });
+  for(const c of h4){assert.equal(c.pulled,true,JSON.stringify(h4));assert.equal(c.healthy,true,c.code);assert.equal(c.poisonRetained,true,c.code);assert.equal(c.paused,false,c.code);}
   const beforeHang=await p.evaluate(()=>{
    f3SyncOk();f32PullV4=()=>new Promise(()=>{});globalThis.__hangingRead=f32SincronizarAhora();return __c02.pushes;
   });
@@ -47,7 +74,7 @@ async function main(){
   const hanging=await p.evaluate(()=>({stillOneRead:f32Procesando&&!f32Descargando,pushes:__c02.pushes}));
   assert.equal(hanging.stillOneRead,true);assert(hanging.pushes>beforeHang);
   assert.deepEqual(h.errors.filter(x=>x.startsWith('pageerror:')),[]);
-  console.log(JSON.stringify({ok:true,width,...result,http520ThroughSdk:true,hangingReadYieldsWrites:true,synthetic:true}));
+  console.log(JSON.stringify({ok:true,width,...result,http520ThroughSdk:true,poisonedOperationH4:h4,hangingReadYieldsWrites:true,synthetic:true}));
  }finally{await h.close();}
 }
 main().catch(e=>{console.error(e.stack||e);process.exitCode=1;});
