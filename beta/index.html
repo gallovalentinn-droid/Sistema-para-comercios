@@ -1123,7 +1123,7 @@ const MICOMERCIO_BUILD=Object.freeze({
   version:'6.0.0-f6-rc2',
   phase:'F6',
   packageRevision:110,
-  packageEdition:'2026-12-06-estabilidad-local-r5',
+  packageEdition:'2026-12-06-estabilidad-local-r6',
   baseBuild:'5.0.0-f5-rc2',
   projectionContract:'f5-projection-v1',
   configContract:'11-canonical+6-legacy-only',
@@ -2470,12 +2470,14 @@ function f3SyncEsTransitorio(e,{soloCaida=false}={}){
   return status>=500&&status<=599
     ||/failed to fetch|network|timeout|timed out|load failed|bad gateway|service unavailable|upstream|connection (?:reset|refused)|(?:HTTP[_ :]*|error code:\s*)(?:5\d\d)/i.test(texto);
 }
-function f3SyncFallo(e){
+function f3SyncFallo(e,{origen='push'}={}){
   if(!f3SyncEsTransitorio(e,{soloCaida:true}))return false;
   const st=f3SyncEstado();st.fallos=Math.min(8,st.fallos+1);
   const base=Math.min(F3_MAX_RETRY_MS,15000*Math.pow(2,st.fallos-1));
   st.hasta=Date.now()+Math.min(F3_MAX_RETRY_MS,Math.round(base*(0.8+Math.random()*0.4)));
-  st.motivo='backend-transitorio';st.requiereSondeo=true;return true;
+  // Tras un fallo del pull, el siguiente turno es de envío; tras uno del
+  // envío, de lectura. Ninguna ruta puede monopolizar la recuperación.
+  st.motivo='backend-transitorio';st.requiereSondeo=origen!=='pull';return true;
 }
 function f3SyncOk(){const st=f3SyncEstado();st.fallos=0;st.hasta=0;st.motivo='';st.requiereSondeo=false;}
 function f3SyncPausa(){const st=f3SyncEstado();if(st.hasta>Date.now()){st.pausas++;return true;}return false;}
@@ -2573,8 +2575,13 @@ async function f3ProcesarUna(op){
     if(String(op.operationType||'').startsWith('maestro_')) await f3ReactivarDependenciasPorMaestro(op);
     return true;
   }catch(e){
+    const falloBackend=f3SyncEsTransitorio(e,{soloCaida:true});
     if(syncScope===f3SyncScope())f3SyncFallo(e);
-    op.intentos=(Number(op.intentos)||0)+1;op.ultimoError=f3MensajeError(e);
+    // Una caída no consume el presupuesto de errores de esta operación.
+    // El contador separado persiste para diagnóstico y para espaciar reintentos.
+    if(falloBackend)op.intentosBackend=(Number(op.intentosBackend)||0)+1;
+    else op.intentos=(Number(op.intentos)||0)+1;
+    op.ultimoError=f3MensajeError(e);
     if(f3EsLicencia(e)){
       op.estado='pausado_licencia_v4';op.nextAttemptAt=null;
     }else if(f3EsExcepcionManual(e)){
@@ -2585,6 +2592,8 @@ async function f3ProcesarUna(op){
     }else if(f3EsDependencia(e)){
       if(op.intentos>=F3_MAX_RETRY_ATTEMPTS) f3AgotarReintentos(op,op.ultimoError);
       else {op.estado='esperando_dependencia_v4';op.nextAttemptAt=new Date(Date.now()+30000).toISOString();}
+    }else if(falloBackend){
+      op.estado='reintento_v4';op.nextAttemptAt=new Date(Date.now()+f3Backoff(op.intentosBackend)).toISOString();
     }else if(f3SyncEsTransitorio(e)||f3EsCausalReintentable(e)){
       if(op.intentos>=F3_MAX_RETRY_ATTEMPTS) f3AgotarReintentos(op,op.ultimoError);
       else {op.estado='reintento_v4';op.nextAttemptAt=new Date(Date.now()+f3Backoff(op.intentos)).toISOString();}
@@ -13855,7 +13864,7 @@ async function f32SincronizarAhora(opts={}){
     const result=await f32PullV4(opts);
     if(scope===f3SyncScope()&&result&&result.ok===true)f3SyncOk();
     return result;
-  }catch(e){if(scope===f3SyncScope())f3SyncFallo(e);throw e;}
+  }catch(e){if(scope===f3SyncScope())f3SyncFallo(e,{origen:'pull'});throw e;}
   finally{
     if(limiteEnvios)clearTimeout(limiteEnvios);
     f32Descargando=false;f32Procesando=false;

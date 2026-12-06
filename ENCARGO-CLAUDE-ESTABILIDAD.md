@@ -35,3 +35,6 @@ Revisar el diff sobre fb60ab4 y docs/estabilidad/C02B-RESPUESTA-H1-H3.md. S1–S
 
 ## C02c — revisión solicitada de H4
 Revisar el diff sobre fc8f32c y docs/estabilidad/C02C-RESPUESTA-H4.md. Repetir tus sondas S1–S4 y T1–T4 sin editar; T2 incluye XX000 y 57014. Revisar además el sondeo de lectura tras la pausa global: una escritura con 520 persistente no impide leer, y una caída completa no quema intentos de escritura en cada sondeo. Pruebas permanentes: beta-sync-estabilidad, beta-sync-http y browser-sync-estabilidad. El navegador ahora carga el SDK real; el fixture anterior devolvía Failed to fetch y no ejercitaba el HTTP 520 anunciado. C02 continúa pendiente de tu revisión. No integrar, publicar ni tocar producción.
+
+## C02d — revisión solicitada de H5
+Revisar el diff sobre 3a3e83b y docs/estabilidad/C02D-RESPUESTA-H5.md. Tus sondas S/T/U pasan sin editarse. U1 vuelve a registrar 31 envíos en 30 minutos con pull roto y envío sano. Revisar la alternancia después de cada pausa global, el contador durable intentosBackend y la conservación del presupuesto previo por operación. La prueba de caída completa de C02c se actualizó expresamente: ya no exige una sola escritura; exige alternar rutas, limitar tráfico y no agotar la venta. Los SQLSTATE 57014 siguen con presupuesto de operación y sin freno global. No integrar ni publicar hasta tu revisión.

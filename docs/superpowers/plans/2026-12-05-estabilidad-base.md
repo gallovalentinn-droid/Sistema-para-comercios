@@ -63,3 +63,12 @@ Registro C02: docs/estabilidad/C02-ENTREGA-CODEX.md. Rulings y límites incluido
 - [x] Repetir sondas de Claude y suite local.
 - [ ] Nueva revisión de Claude antes de integrar o publicar.
 Entrega: docs/estabilidad/C02C-RESPUESTA-H4.md.
+
+### C02d — H5
+- [x] Reproducir U1 de Claude y nuevas regresiones antes del cambio.
+- [x] Alternar ruta preferida tras pausa global.
+- [x] Separar contador de fallos de backend del presupuesto de errores de operación.
+- [x] Comprobar H4, H5, caída completa, mismo ID y recuperación.
+- [x] Suite: 790 casos, 784 aprobados, 6 SQL/Docker omitidos.
+- [ ] Nueva revisión de Claude antes de integrar o publicar.
+Entrega: docs/estabilidad/C02D-RESPUESTA-H5.md.

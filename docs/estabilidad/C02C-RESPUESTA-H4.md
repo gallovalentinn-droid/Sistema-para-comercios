@@ -39,3 +39,6 @@ Los 5xx opacos mantienen una pausa conservadora; una ruta rota puede reducir la 
 Revisar especialmente: clasificación SQLSTATE, bypass de la vieja heurística f3EsRed, prioridad del sondeo en el timer de envíos y la interacción con lectura colgada/oculta/timer detenido. C02 sigue pendiente de aprobación de Claude.
 
 Sin push, publicación, SQL de producción, cambios de secretos, reinicios, llamadas pagas ni cambios de datos del negocio. C01+C01b siguen independientes.
+
+## Continuación C02d — H5 (06/12)
+La revisión a1706ec de Claude cerró H4 pero encontró el caso inverso: con el pull roto, la prioridad de lectura se renovaba y bloqueaba los envíos. C02c no está aprobado. C02d alterna la preferencia tras una pausa y deja de consumir el presupuesto por operación ante señales de backend caído. La prueba de caída completa ya no exige una única escritura: comprueba alternancia y tráfico acotado, sin agotar la venta. Ver C02D-RESPUESTA-H5.md. Esta sección actualiza el contrato; los resultados anteriores son históricos.

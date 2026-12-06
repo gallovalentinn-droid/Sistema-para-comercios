@@ -65,6 +65,28 @@ async function main(){
    return cases;
   });
   for(const c of h4){assert.equal(c.pulled,true,JSON.stringify(h4));assert.equal(c.healthy,true,c.code);assert.equal(c.poisonRetained,true,c.code);assert.equal(c.paused,false,c.code);}
+  const h5=await p.evaluate(async()=>{
+   f3SyncOk();f32ProgramarPull();
+   const stubProcesarUna=f3ProcesarUna,originalFetch=window.fetch;
+   f3ProcesarUna=__realProcesarUna;
+   f3EnviarOperacion=async op=>({id:op.operationId});
+   window.fetch=async(input,init)=>String(input&&input.url||input).includes('/rest/v1/rpc/c02_broken_pull')
+     ?new Response('error code: 520',{status:520}):originalFetch(input,init);
+   f32PullV4=async()=>{const r=await __sdk.rpc('c02_broken_pull',{});if(r.error)throw new Error('F5_PROJECTION:'+r.error.message);return {ok:true};};
+   const sale=id=>({operationId:id,operationType:'registrar_venta_v4',schemaVersion:4,comercioId:f3Estado.comercioId,streamKey:'cash',estado:'pendiente_v4',localSeq:1,payload:{}});
+   let paused=false,confirmed=false,code='';
+   try{
+    __rows=[];try{await f32SincronizarAhora();}catch(e){code=e.message;}
+    paused=f3SyncPausa();__rows=[sale('sale-after-broken-pull')];
+    // Avanza solo el vencimiento de la pausa; la alternancia de timers se prueba con reloj simulado.
+    f3SyncEstado().hasta=Date.now()-1;
+    try{await f32SincronizarAhora();}catch(_){}
+    confirmed=__rows[0].estado==='confirmado_v4';
+   }finally{window.fetch=originalFetch;f3ProcesarUna=stubProcesarUna;f32DetenerPull();}
+   __rows=[{operationId:'synthetic-hang',schemaVersion:4,comercioId:f3Estado.comercioId,streamKey:'cash',estado:'pendiente_v4',localSeq:4}];
+   return {paused,confirmed,http520:code.includes('C02_HTTP_520')};
+  });
+  assert.deepEqual(h5,{paused:true,confirmed:true,http520:true});
   const beforeHang=await p.evaluate(()=>{
    f3SyncOk();f32PullV4=()=>new Promise(()=>{});globalThis.__hangingRead=f32SincronizarAhora();return __c02.pushes;
   });
@@ -74,7 +96,7 @@ async function main(){
   const hanging=await p.evaluate(()=>({stillOneRead:f32Procesando&&!f32Descargando,pushes:__c02.pushes}));
   assert.equal(hanging.stillOneRead,true);assert(hanging.pushes>beforeHang);
   assert.deepEqual(h.errors.filter(x=>x.startsWith('pageerror:')),[]);
-  console.log(JSON.stringify({ok:true,width,...result,http520ThroughSdk:true,poisonedOperationH4:h4,hangingReadYieldsWrites:true,synthetic:true}));
+  console.log(JSON.stringify({ok:true,width,...result,http520ThroughSdk:true,poisonedOperationH4:h4,brokenPullH5:h5,hangingReadYieldsWrites:true,synthetic:true}));
  }finally{await h.close();}
 }
 main().catch(e=>{console.error(e.stack||e);process.exitCode=1;});

@@ -48,3 +48,9 @@ fb60ab4 no fue aprobado por Claude. Se reprodujeron sus cuatro sondas fallando y
 Claude cerró H1–H3 pero no aprobó C02b (fc8f32c): H4 reproducido. Se separan reintentos por operación de la pausa compartida y, tras una caída, se da turno a una lectura antes de reenviar escrituras. Así una ruta rota no monopoliza la recuperación. Ver docs/estabilidad/C02C-RESPUESTA-H4.md. Edición local r5, sin producción. Suite: 787 casos, 781 pasan, 6 SQL/Docker omitidos. La prueba de navegador anterior usaba el SDK simulado del fixture; se corrigió para cargar el bundle real y comprobar HTTP 520 y SQLSTATE. Los resultados históricos de C02b no acreditaban ese trayecto en navegador.
 
 Verificación final: seis recorridos de navegador aprobados a 1366 y 390; SDK real con respuestas simuladas. Integridad: 50 de 50 hashes. C02c requiere revisión de Claude.
+
+## C02d — H5, 06/12 (pendiente de revisión de Claude)
+Claude aprobó la corrección H4 de C02c, pero encontró H5 (revisión a1706ec): una lectura fallida impedía enviar ventas. Se reprodujo antes del cambio. Tras una pausa global, el turno siguiente corresponde a la otra ruta: un fallo del pull cede al envío y uno del envío a la lectura. Los fallos de backend se registran en intentosBackend y ya no gastan el presupuesto de errores de la operación; siguen guardados ID, error y próxima fecha de reintento. Sin liberar operaciones históricas.
+Ver docs/estabilidad/C02D-RESPUESTA-H5.md. Edición local r6. Suite: 790 casos, 784 aprobados y 6 SQL/Docker omitidos. Focal: 48/48. Sondas de Claude: S 4/4, T 5/5 y U 4/4. C02 sigue sin aprobación de integración o publicación. Producción sin cambios.
+
+Verificación final C02d: seis recorridos de navegador aprobados a 1366 y 390; integridad 50 de 50 y diff sin errores. Revisión de Claude pendiente.

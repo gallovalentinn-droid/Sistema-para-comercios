@@ -181,11 +181,13 @@ test('H4: un gateway roto en una ruta permite sondear un pull sano antes de rein
  h.c.f3LeerOutbox=async()=>[op];h.c.f3ProgramarProcesador();h.c.f32ProgramarPull();await h.advance(300000);
  assert(h.calls.filter(x=>x[0]==='pull').length>=5,JSON.stringify(h.calls));assert(writes>1);
 });
-test('H4: backend totalmente caído usa sondeos espaciados sin gastar intentos de escritura en cada sondeo',async()=>{
+test('H4/H5: backend totalmente caído alterna rutas con backoff sin agotar ventas',async()=>{
  const h=harness({failPull:true});let writes=0;
- const op=realOperation(h,async()=>{writes++;throw {status:520,message:'C02_HTTP_520'};});Object.assign(op,{schemaVersion:4,streamKey:'cash'});
+ const op=realOperation(h,async()=>{writes++;h.calls.push(['push',h.eval('Date.now()')]);throw {status:520,message:'C02_HTTP_520'};});Object.assign(op,{schemaVersion:4,streamKey:'cash'});
  h.c.f3LeerOutbox=async()=>[op];h.c.f3ProgramarProcesador();h.c.f32ProgramarPull();await h.advance(1800000);
- assert.equal(writes,1);assert.equal(op.intentos,1);assert(h.calls.filter(x=>x[0]==='pull').length<=12);
+ assert(writes>=2);assert.equal(Number(op.intentos)||0,0);assert.equal(op.intentosBackend,writes);assert.equal(op.estado,'reintento_v4');
+ assert(h.calls.length<=15,JSON.stringify(h.calls));
+ for(let i=1;i<h.calls.length;i++){assert.notEqual(h.calls[i][0],h.calls[i-1][0]);assert(h.calls[i][1]-h.calls[i-1][1]>=15000);}
 });
 
 
@@ -194,4 +196,36 @@ test('H4: un sondeo colgado conserva el límite de veinte segundos para los env�
  h.c.f3ProgramarProcesador();h.c.f32ProgramarPull();await h.advance(60000);
  assert.equal(h.calls.filter(x=>x[0]==='pull').length,1);
  assert(h.calls.some(x=>x[0]==='push'));assert.equal(h.eval('f32Descargando'),false);
+});
+
+
+test('H5: pull roto y ventas sanas mantienen envíos con la pestaña visible',async()=>{
+ for(const pool of [false,true]){
+  const h=harness();const ops=[];
+  realOperation(h,async op=>{h.calls.push(['push',h.eval('Date.now()'),op.operationId]);return {id:op.operationId};});
+  h.c.f3LeerOutbox=async()=>{while(ops.length<=Math.floor(h.eval('Date.now()')/60000))ops.push({operationId:'sale-'+ops.length,operationType:'registrar_venta_v4',schemaVersion:4,comercioId:'shop',streamKey:'cash',estado:'pendiente_v4',localSeq:ops.length,payload:{}});return ops;};
+  h.c.f32PullV4=async()=>{h.calls.push(['pull',h.eval('Date.now()')]);throw pool?{code:'PGRST003',status:504,message:'Timed out acquiring connection from connection pool.'}:{status:520,message:'C02_HTTP_520'};};
+  h.c.f3ProgramarProcesador();h.c.f32ProgramarPull();await h.advance(1800000);
+  assert(ops.filter(x=>x.estado==='confirmado_v4').length>=10,JSON.stringify(h.calls));
+  assert(h.calls.filter(x=>x[0]==='pull').length>1);
+ }
+});
+
+test('H5: más de veinte fallos de backend no agotan la venta y luego confirman el mismo ID',async()=>{
+ const h=harness();let writes=0,fail=true;const ids=[];
+ const op=realOperation(h,async o=>{writes++;ids.push(o.operationId);if(fail)throw {status:520,message:'C02_HTTP_520'};return {id:'saved'};});
+ op.intentos=2;
+ for(let i=0;i<25;i++){await h.c.f3ProcesarUna(op);await h.advance(400000);}
+ assert.equal(writes,25);assert.equal(op.estado,'reintento_v4');assert.equal(op.intentos,2);
+ assert.equal(op.intentosBackend,25);fail=false;await h.c.f3ProcesarUna(op);
+ assert.equal(op.estado,'confirmado_v4');assert.equal(new Set(ids).size,1);assert.equal(op.intentos,2);
+});
+
+
+test('H5: una caída no borra el presupuesto ya gastado por errores de operación',async()=>{
+ const h=harness();let error={status:503,message:'unavailable'};
+ const op=realOperation(h,async()=>{throw error;});op.intentos=2;
+ await h.c.f3ProcesarUna(op);assert.equal(op.intentos,2);assert.equal(op.intentosBackend,1);
+ await h.advance(400000);error={code:'XX000',status:500,message:'internal error'};
+ await h.c.f3ProcesarUna(op);assert.equal(op.intentos,3);assert.equal(op.estado,'dead_letter_v4');
 });
