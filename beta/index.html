@@ -1123,7 +1123,7 @@ const MICOMERCIO_BUILD=Object.freeze({
   version:'6.0.0-f6-rc2',
   phase:'F6',
   packageRevision:110,
-  packageEdition:'2026-12-06-estabilidad-local-r3',
+  packageEdition:'2026-12-06-estabilidad-local-r4',
   baseBuild:'5.0.0-f5-rc2',
   projectionContract:'f5-projection-v1',
   configContract:'11-canonical+6-legacy-only',
@@ -1174,8 +1174,25 @@ let f6ArranqueActivo=true;
 let f6ArranqueRedAgotada=false;
 function f6IniciarArranque(){f6ArranqueActivo=true;f6ArranqueRedAgotada=false;}
 function f6TerminarArranque(){f6ArranqueActivo=false;f6ArranqueRedAgotada=false;}
+async function f6RespuestaHttpConEstado(response,input){
+  const status=Number(response&&response.status),url=String(input&&input.url||input||'');
+  if(!(status>=500&&status<=599)||!url.includes('/rest/v1/'))return response;
+  // PostgREST-js descarta el HTTP en errores no JSON. Conservarlo antes de que
+  // el SDK y los envoltorios del pull conviertan la respuesta en un Error de texto.
+  let text='';try{text=await response.clone().text();}catch(_){}
+  let original=null;try{original=JSON.parse(text);}catch(_){}
+  if(!original||typeof original!=='object'||Array.isArray(original))original={message:text};
+  const code=String(original.code||'');
+  // SQL de validación/autorización y reglas de negocio no son una caída del backend.
+  if(code==='P0001'||/^(?:22|23|42)/.test(code))return response;
+  const error={...original,status,code:code||`C02_HTTP_${status}`,
+    message:`C02_HTTP_${status}${original.message?': '+String(original.message):''}`};
+  const headers=new Headers(response.headers);headers.set('content-type','application/json');
+  headers.delete('content-length');headers.delete('content-encoding');
+  return new Response(JSON.stringify(error),{status,statusText:response.statusText,headers});
+}
 async function f6FetchArranque(input,init={}){
-  if(!f6ArranqueActivo)return f61VigilarRespuesta(await fetch(input,init),input);
+  if(!f6ArranqueActivo)return f61VigilarRespuesta(await f6RespuestaHttpConEstado(await fetch(input,init),input),input);
   if(f6ArranqueRedAgotada)throw new Error('NETWORK_TIMEOUT');
   const controller=new AbortController();
   const original=init.signal||(input&&input.signal);
@@ -1188,7 +1205,7 @@ async function f6FetchArranque(input,init={}){
   // solicitudes consecutivas y no debe vencer por el tiempo total de apertura.
   const timer=setTimeout(()=>{f6ArranqueRedAgotada=true;controller.abort();},8000);
   try{
-    return f61VigilarRespuesta(await fetch(input,{...init,signal:controller.signal}),input);
+    return f61VigilarRespuesta(await f6RespuestaHttpConEstado(await fetch(input,{...init,signal:controller.signal}),input),input);
   }catch(error){
     if(controller.signal.aborted&&!(original&&original.aborted))throw new Error('NETWORK_TIMEOUT');
     throw error;
@@ -2436,11 +2453,13 @@ function f3SyncEstado(){
 }
 function f3SyncEsTransitorio(e){
   const code=String(e&&e.code||''),status=Number(e&&e.status||e&&e.statusCode||code);
-  if([401,403].includes(status)||['42501','23503','23505','23514'].includes(code))return false;
+  if([401,403].includes(status)||['42501','23503','23505','23514','P0001'].includes(code))return false;
   const texto=String(e&&e.message||e||'');
   if(/LICENSE_INACTIVE|PERMISO_REQUERIDO_|OPERATION_TYPE_CONFLICT|F5_SEGMENT_ALREADY_CLOSED/.test(texto))return false;
+  // Compatibilidad con mensajes anteriores que ya perdieron el status/código.
+  if(/^F5_PROJECTION:(?:query)?$/.test(texto)||/Could not query the database for the schema cache/i.test(texto))return true;
   return status>=500&&status<=599||['PGRST000','PGRST001','PGRST002','57P01','57P02','57P03','53300','08000','08001','08003','08004','08006'].includes(code)
-    ||/failed to fetch|network|timeout|timed out|load failed|bad gateway|service unavailable|upstream|connection (?:reset|refused)|HTTP[_ :]*(?:5\d\d)/i.test(texto);
+    ||/failed to fetch|network|timeout|timed out|load failed|bad gateway|service unavailable|upstream|connection (?:reset|refused)|(?:HTTP[_ :]*|error code:\s*)(?:5\d\d)/i.test(texto);
 }
 function f3SyncFallo(e){
   if(!f3SyncEsTransitorio(e))return false;
@@ -13752,16 +13771,17 @@ if(typeof module!=='undefined'&&module.exports){
  */
 
 const F32_POLL_MS=15000;
+const F32_PUSH_WAIT_MS=20000;
 let f32Timer=null;
 let f32Procesando=false;
-let f32Descargando=false;
+let f32Descargando=false,f32EsperaLecturaAgotada=false;
 let f32Habilitado=false,f32Generacion=0,f32PendienteScope='';
 
 // Instala aislamiento de turno por device y contador por caja antes del primer pull operacional.
 f32bInstalarCompatMulticaja();
 
 function f32HayPullPendiente(){
-  if(f61SesionCerrada||!enLinea||document.hidden||!f3Activo())return false;
+  if(!f32Habilitado||f61SesionCerrada||!enLinea||document.hidden||!f3Activo())return false;
   if(typeof stockAjustePendienteUX!=='undefined'&&stockAjustePendienteUX)return false;
   if(typeof fiadoCorreccionActiva!=='undefined'&&fiadoCorreccionActiva||typeof fiadoHayCorreccionPendiente==='function'&&fiadoHayCorreccionPendiente())return false;
   return !!f32PendienteScope&&f32PendienteScope===f3SyncScope();
@@ -13781,6 +13801,12 @@ function f32Planificar(ms=F32_POLL_MS){
 function f32DespertarPendiente(){
   if(f32HayPullPendiente()&&!f32Descargando)f32Planificar(typeof f3Procesando!=='undefined'&&f3Procesando?1000:0);
 }
+function f32DrenarEnviosPendientes(scope){
+  if(scope===f3SyncScope()&&f3DrainPendiente&&!f32HayPullPendiente()&&!f3SyncPausa()&&!f61SesionCerrada&&enLinea){
+    const allowHidden=f3DrainPendienteAllowHidden;f3DrainPendiente=false;f3DrainPendienteAllowHidden=false;
+    queueMicrotask(()=>f3ProcesarOutbox({allowHidden}).catch(e=>console.warn('F3 drain tras pull:',e)));
+  }
+}
 async function f32SincronizarAhora(opts={}){
   if(typeof stockAjustePendienteUX!=='undefined'&&stockAjustePendienteUX)return {ok:false,skip:true,reason:'stock-adjustment'};
   if(typeof fiadoCorreccionActiva!=='undefined'&&fiadoCorreccionActiva||typeof fiadoHayCorreccionPendiente==='function'&&fiadoHayCorreccionPendiente())return {ok:false,skip:true,reason:'fiado-correction'};
@@ -13792,6 +13818,7 @@ async function f32SincronizarAhora(opts={}){
     return {ok:false,skip:true,reason:'push-running'};
   }
   const generacion=f32Generacion,scope=f3SyncScope(),esperabaPush=f32HayPullPendiente();
+  let limiteEnvios=null;
   f32PendienteScope='';f32Procesando=true;
   try{
     // Si ya esperó un push, ceder al pull antes de drenar más escrituras: evita inanición.
@@ -13799,19 +13826,23 @@ async function f32SincronizarAhora(opts={}){
     if(scope!==f3SyncScope()||f61SesionCerrada||!enLinea||!f3Activo()||document.hidden)return {ok:false,skip:true,reason:'inactive'};
     if(typeof f3Procesando!=='undefined'&&f3Procesando){f32PendienteScope=scope;return {ok:false,skip:true,reason:'push-running'};}
     if(f3SyncPausa())return {ok:false,skip:true,reason:'backend-backoff'};
-    f32Descargando=true;
+    f32Descargando=true;f32EsperaLecturaAgotada=false;
+    // Solo vence la exclusión del envío: no fingimos terminar/cancelar un pull,
+    // no iniciamos otro pull y no cortamos escrituras que podrían haber llegado.
+    limiteEnvios=setTimeout(()=>{
+      f32Descargando=false;f32EsperaLecturaAgotada=true;
+      f32DrenarEnviosPendientes(scope);
+    },F32_PUSH_WAIT_MS);
     const result=await f32PullV4(opts);
     if(scope===f3SyncScope()&&result&&result.ok===true)f3SyncOk();
     return result;
   }catch(e){if(scope===f3SyncScope())f3SyncFallo(e);throw e;}
   finally{
+    if(limiteEnvios)clearTimeout(limiteEnvios);
     f32Descargando=false;f32Procesando=false;
     if(generacion===f32Generacion&&scope===f3SyncScope()){
       f32Planificar(f32HayPullPendiente()?1000:F32_POLL_MS);
-      if(f3DrainPendiente&&!f32HayPullPendiente()&&!f3SyncPausa()&&!f61SesionCerrada&&enLinea){
-        const allowHidden=f3DrainPendienteAllowHidden;f3DrainPendiente=false;f3DrainPendienteAllowHidden=false;
-        queueMicrotask(()=>f3ProcesarOutbox({allowHidden}).catch(e=>console.warn('F3 drain tras pull:',e)));
-      }
+      f32DrenarEnviosPendientes(scope);
     }
   }
 }
@@ -13845,7 +13876,7 @@ window.addEventListener('visibilitychange',()=>{if(!document.hidden&&f3Activo()&
 window.MiComercioF32={
   version:F32B_VERSION,sliceA:F32_VERSION,sliceB:F32B_VERSION,
   sync:f32SincronizarAhora,pull:f32PullV4,pullMaestros:f32PullMaestrosV4,pullOperaciones:f32PullOperacionesV4,
-  estado:()=>clonarLocal(f32bEstado()),diagnostico:()=>{const st=f3SyncEstado();return {fallosTransitorios:st.fallos,reintentarEn:st.hasta||null,motivo:st.motivo,pausas:st.pausas,pullPendiente:f32HayPullPendiente(),descargando:f32Descargando};},programar:f32ProgramarPull,detener:f32DetenerPull
+  estado:()=>clonarLocal(f32bEstado()),diagnostico:()=>{const st=f3SyncEstado();return {fallosTransitorios:st.fallos,reintentarEn:st.hasta||null,motivo:st.motivo,pausas:st.pausas,pullPendiente:f32HayPullPendiente(),descargando:f32Descargando,esperaLecturaAgotada:f32EsperaLecturaAgotada};},programar:f32ProgramarPull,detener:f32DetenerPull
 };
 if(window.MiComercioF3){
   window.MiComercioF3.pullMaestros=f32PullMaestrosV4;

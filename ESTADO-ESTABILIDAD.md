@@ -40,3 +40,6 @@ Revisado Claude 609869e: puntos cerrados en local; ver docs/estabilidad/REVISION
 
 ## C02 implementado — 06/12
 Control de backoff compartido, pull retenido y coordinación push/pull en local. Ver docs/estabilidad/C02-ENTREGA-CODEX.md. Resultado final: 759 casos, 753 pasan, 6 SQL/Docker omitidos; seis recorridos de navegador aprobados; integridad 50. Edición local r3. Revisión de Claude pendiente antes de integrar C02; C01+C01b ya aprobados siguen siendo publicables por separado con autorización. No hubo publicación, SQL ni otras modificaciones de producción. La entrega documental 3fe84ee de Claude fue contrastada: solo documentación/comentarios.
+
+## C02b — respuesta H1–H3, 06/12
+fb60ab4 no fue aprobado por Claude. Se reprodujeron sus cuatro sondas fallando y se corrigieron H1–H3 en local. Ver docs/estabilidad/C02B-RESPUESTA-H1-H3.md. Ahora S1–S4 pasan; suite772:766pasan,6SQL/Dockeromitidos; seis recorridos de navegador aprobados; integridad50. SDK real en pruebas con HTTP520/522/503/544 sintéticos. Edición local r4. H2 limita a20s la exclusión del envío, no cancela un pull: después puede coexistir con push, con un solo pull pendiente. Esa elección y el diff requieren nueva revisión de Claude. Sin publicación ni cambios de producción.

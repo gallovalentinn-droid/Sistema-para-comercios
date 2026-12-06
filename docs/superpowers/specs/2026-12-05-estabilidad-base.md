@@ -33,7 +33,9 @@ Revisión cruzada anota commit, observaciones, prueba y cierre. La aprobación t
 ## C02 — decisión de implementación (06/12)
 - Conservar backoff durable por operación y sus IDs/orden/estados terminales. Añadir pausa compartida en memoria para fallos transitorios del backend; no tratar permisos, licencia o validación como caída. Base 15 s, duplicación hasta 5 min, jitter acotado. Nuevos guardados no saltan esa pausa.
 - Pull con un único timeout reprogramado al terminar; no dos intervalos compitiendo. Si coincide con push, conservar una solicitud pendiente y darle oportunidad tras el push, sin solapar descarga y envío.
-- Una descarga real impide iniciar un push nuevo: el drain queda pendiente hasta que termine. No borrar ni confirmar operaciones por ese motivo.
+- Una descarga real tiene prioridad durante un máximo de 20 s: el drain espera ese plazo o su finalización, lo que ocurra primero. Si vence, los envíos pueden continuar aunque la lectura siga pendiente; no se cancela ni se inicia otro pull. No borrar ni confirmar operaciones por ese motivo.
 - Reprogramación conserva el límite temporal; online/visibilidad solicitan trabajo respetando pausa y sesión. Detener/reinicializar invalida callbacks antiguos; no mantener un timer que opere para otro usuario/comercio/dispositivo.
 - Diagnostics solo contadores/razones y fechas técnicas, no payloads ni claves. No cambiar licencias, autoridad ni las funciones SQL. Los intervalos de licencia/autoridad y la vía legacy inactiva quedan fuera de este parche.
 - Las operaciones con error transitorio mantienen su límite de intentos actual. No liberar cierres trabados ni estados terminales como parte de C02.
+
+Ruling H1–H3 (06/12): preservar HTTP5xx en el transporte de REST antes del SDK; exclusión de envío acotada a20s, no cancelación de la lectura; un pull deshabilitado no retiene el drain. Ver docs/estabilidad/C02B-RESPUESTA-H1-H3.md para límites y pruebas.

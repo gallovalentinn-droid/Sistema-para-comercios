@@ -1,5 +1,7 @@
 # C02 — control de reintentos y coordinación de sincronización
 
+Documento histórico de fb60ab4, no aprobado por Claude. La respuesta vigente a H1–H3 está en C02B-RESPUESTA-H1-H3.md; incluye el límite de 20 s a la exclusión y el trayecto HTTP real del SDK.
+
 Fecha: 06/12/2026. Rama codex/estabilidad-supabase, sobre 9e44fb0. Trabajo local autorizado, separado de la rama de Claude. Revisión de Claude pendiente.
 
 ## Diagnóstico reproducido

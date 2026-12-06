@@ -3,7 +3,7 @@ const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const html=fs.readFileSync(path.join(__dirname,'../beta/index.html'),'utf8').replace(/\r\n/g,'\n');
 function fn(name){const m=new RegExp(`^(?:async )?function ${name}\\(`,'m').exec(html);assert(m,name);return html.slice(m.index,html.indexOf('\n}',m.index)+2);}
 function optionalBlock(start,end){const a=html.indexOf(start);return a<0?'':html.slice(a,html.indexOf(end,a));}
-function harness({pushMs=0,pullMs=0,failPull=false,rows=true}={}){
+function harness({pushMs=0,pullMs=0,failPull=false,pullHang=false,rows=true}={}){
  let now=0,id=0,seq=0;const timers=new Map(),calls=[],events={};let activePush=0,activePull=0;
  const flush=async()=>{for(let n=0;n<60;n++)await Promise.resolve();};
  const timeout=(cb,ms=0)=>{const key=++id;timers.set(key,{cb,at:now+Math.max(0,ms),interval:0});return key;};
@@ -14,8 +14,8 @@ function harness({pushMs=0,pullMs=0,failPull=false,rows=true}={}){
   f3Timer:null,f3Procesando:false,f3DrainPendiente:false,f3DrainPendienteAllowHidden:false,F3_MAX_RETRY_MS:300000,
   esperarPersistenciaLocal:async()=>{},f3LeerOutbox:async()=>rows?[{operationId:'op-'+(++seq),schemaVersion:4,comercioId:'shop',streamKey:'cash',estado:'pendiente_v4',localSeq:seq}]:[],
   f3LimpiarConfirmados:async()=>{},window:{addEventListener:(name,cb)=>{(events[name]??=[]).push(cb);}},
-  f3ProcesarUna:async op=>{assert.equal(activePull,0,'push se solapó con pull');activePush++;calls.push(['push',now,op.operationId]);if(pushMs)await new Promise(r=>timeout(r,pushMs));activePush--;return true;},
-  f32bInstalarCompatMulticaja:()=>{},f32PullV4:async()=>{assert.equal(activePush,0,'pull se solapó con push');activePull++;calls.push(['pull',now]);try{if(pullMs)await new Promise(r=>timeout(r,pullMs));if(failPull)throw {status:503,message:'unavailable'};return {ok:true};}finally{activePull--;}}
+  f3ProcesarUna:async op=>{if(!pullHang)assert.equal(activePull,0,'push se solapó con pull');activePush++;calls.push(['push',now,op.operationId]);if(pushMs)await new Promise(r=>timeout(r,pushMs));activePush--;return true;},
+  f32bInstalarCompatMulticaja:()=>{},f32PullV4:async()=>{assert.equal(activePush,0,'pull se solapó con push');activePull++;calls.push(['pull',now]);try{if(pullHang)await new Promise(()=>{});if(pullMs)await new Promise(r=>timeout(r,pullMs));if(failPull)throw {status:503,message:'unavailable'};return {ok:true};}finally{activePull--;}}
  };
  vm.createContext(c);
  const a=html.indexOf('const F32_POLL_MS='),b=html.indexOf('const f32F3InicializarBase=',a);assert(a>=0&&b>a);
@@ -134,4 +134,19 @@ test('un pull pendiente no retiene el drain permitido en segundo plano o con aju
   assert(h.calls.filter(x=>x[0]==='push').length>=2,JSON.stringify(h.calls));
   assert.equal(h.calls.filter(x=>x[0]==='pull').length,0);
  }
+});
+
+test('H1: errores legacy de Cloudflare y proyección sin campos frenan el sondeo',async()=>{
+ const h=harness();for(const e of [{message:'error code: 520'},new Error('F5_PROJECTION:Could not query the database for the schema cache. Retrying.'),new Error('F5_PROJECTION:')])assert.equal(h.c.f3SyncEsTransitorio(e),true);
+});
+test('H2: lectura que no termina cede el envío tras un máximo sin iniciar otro pull',async()=>{
+ const h=harness({pullHang:true});h.c.f3ProgramarProcesador();h.c.f32ProgramarPull();await h.advance(15010);
+ const before=h.calls.filter(x=>x[0]==='push').length;await h.advance(600000);
+ assert(h.calls.filter(x=>x[0]==='push').length>before,JSON.stringify(h.calls));
+ assert.equal(h.calls.filter(x=>x[0]==='pull').length,1);assert.equal(h.eval('f32Procesando'),true);assert.equal(h.eval('f32Descargando'),false);
+});
+test('H3: una solicitud manual con timer apagado no retiene nuevos envíos',async()=>{
+ const h=harness({pushMs:1000});h.c.f3ProgramarProcesador();const pending=h.c.f3ProcesarOutbox({allowHidden:true});await h.flush();
+ assert.equal((await h.c.f32SincronizarAhora()).reason,'push-running');await h.advance(1001);await pending;
+ const before=h.calls.filter(x=>x[0]==='push').length;await h.advance(300000);assert(h.calls.filter(x=>x[0]==='push').length>before);
 });
