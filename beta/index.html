@@ -1122,8 +1122,8 @@ body.offline .app{padding-top:34px}
 const MICOMERCIO_BUILD=Object.freeze({
   version:'6.0.0-f6-rc2',
   phase:'F6',
-  packageRevision:110,
-  packageEdition:'2026-11-25-presentaciones-cobro-rev110',
+  packageRevision:111,
+  packageEdition:'2026-12-07-estabilidad-rev111',
   baseBuild:'5.0.0-f5-rc2',
   projectionContract:'f5-projection-v1',
   configContract:'11-canonical+6-legacy-only',
@@ -1174,8 +1174,25 @@ let f6ArranqueActivo=true;
 let f6ArranqueRedAgotada=false;
 function f6IniciarArranque(){f6ArranqueActivo=true;f6ArranqueRedAgotada=false;}
 function f6TerminarArranque(){f6ArranqueActivo=false;f6ArranqueRedAgotada=false;}
+async function f6RespuestaHttpConEstado(response,input){
+  const status=Number(response&&response.status),url=String(input&&input.url||input||'');
+  if(!(status>=500&&status<=599)||!url.includes('/rest/v1/'))return response;
+  // PostgREST-js descarta el HTTP en errores no JSON. Conservarlo antes de que
+  // el SDK y los envoltorios del pull conviertan la respuesta en un Error de texto.
+  let text='';try{text=await response.clone().text();}catch(_){}
+  let original=null;try{original=JSON.parse(text);}catch(_){}
+  if(!original||typeof original!=='object'||Array.isArray(original))original={message:text};
+  const code=String(original.code||'');
+  // SQL de validación/autorización y reglas de negocio no son una caída del backend.
+  if(code==='P0001'||/^(?:22|23|42)/.test(code))return response;
+  const error={...original,status,code:code||`C02_HTTP_${status}`,
+    message:`C02_HTTP_${status}${/^[0-9A-Z]{5}$/.test(code)?' C02_SQLSTATE_'+code:''}${original.message?': '+String(original.message):''}`};
+  const headers=new Headers(response.headers);headers.set('content-type','application/json');
+  headers.delete('content-length');headers.delete('content-encoding');
+  return new Response(JSON.stringify(error),{status,statusText:response.statusText,headers});
+}
 async function f6FetchArranque(input,init={}){
-  if(!f6ArranqueActivo)return f61VigilarRespuesta(await fetch(input,init),input);
+  if(!f6ArranqueActivo)return f61VigilarRespuesta(await f6RespuestaHttpConEstado(await fetch(input,init),input),input);
   if(f6ArranqueRedAgotada)throw new Error('NETWORK_TIMEOUT');
   const controller=new AbortController();
   const original=init.signal||(input&&input.signal);
@@ -1188,7 +1205,7 @@ async function f6FetchArranque(input,init={}){
   // solicitudes consecutivas y no debe vencer por el tiempo total de apertura.
   const timer=setTimeout(()=>{f6ArranqueRedAgotada=true;controller.abort();},8000);
   try{
-    return f61VigilarRespuesta(await fetch(input,{...init,signal:controller.signal}),input);
+    return f61VigilarRespuesta(await f6RespuestaHttpConEstado(await fetch(input,{...init,signal:controller.signal}),input),input);
   }catch(error){
     if(controller.signal.aborted&&!(original&&original.aborted))throw new Error('NETWORK_TIMEOUT');
     throw error;
@@ -2424,6 +2441,61 @@ async function f3EnviarOperacion(op){
   const {data,error}=await sb.rpc(t,{p_operation_id:op.operationId,p_comercio_id:cid,p_payload:p});if(error)throw error;return data;
 }
 
+/* C02: control de red compartido; pausa en memoria, sin cambiar IDs ni estados de negocio. */
+let f3SyncRed={scope:'',fallos:0,hasta:0,motivo:'',pausas:0,requiereSondeo:false,exitosOk:0,ultimoExito:null};
+function f3SyncScope(){
+  return `${typeof sesion!=='undefined'&&sesion&&sesion.user&&sesion.user.id||''}:${f3Estado.comercioId||''}:${f3Estado.deviceUuid||''}`;
+}
+function f3SyncEstado(){
+  const scope=f3SyncScope();
+  if(f3SyncRed.scope!==scope)f3SyncRed={scope,fallos:0,hasta:0,motivo:'',pausas:0,requiereSondeo:false,exitosOk:0,ultimoExito:null};
+  return f3SyncRed;
+}
+function f3SyncEsTransitorio(e,{soloCaida=false}={}){
+  const code=String(e&&e.code||''),status=Number(e&&e.status||e&&e.statusCode||code);
+  const texto=String(e&&e.message||e||'');
+  if([401,403].includes(status)||/LICENSE_INACTIVE|PERMISO_REQUERIDO_|OPERATION_TYPE_CONFLICT|F5_SEGMENT_ALREADY_CLOSED/.test(texto))return false;
+  // El SQLSTATE manda sobre el HTTP y sobre palabras como "timeout".
+  // La marca conserva ese alcance cuando el pull convierte el error en texto.
+  const sql=/^[0-9A-Z]{5}$/.test(code)?code:(texto.match(/\bC02_SQLSTATE_([0-9A-Z]{5})\b/)||[])[1];
+  if(sql){
+    if(/^(?:08|53)/.test(sql)||['57P01','57P02','57P03'].includes(sql))return true;
+    if(['57014','40001','40P01','55P03'].includes(sql))return !soloCaida;
+    return false;
+  }
+  if(['PGRST000','PGRST001','PGRST002','PGRST003'].includes(code))return true;
+  if(typeof navigator!=='undefined'&&navigator.onLine===false)return true;
+  // Compatibilidad con mensajes anteriores que ya perdieron el status/código.
+  if(/^F5_PROJECTION:(?:query)?$/.test(texto)||/Could not query the database for the schema cache/i.test(texto))return true;
+  return status>=500&&status<=599
+    ||/failed to fetch|network|timeout|timed out|load failed|bad gateway|service unavailable|upstream|connection (?:reset|refused)|(?:HTTP[_ :]*|error code:\s*)(?:5\d\d)/i.test(texto);
+}
+function f3SyncFallo(e,{origen='push'}={}){
+  if(!f3SyncEsTransitorio(e,{soloCaida:true}))return false;
+  const st=f3SyncEstado();st.fallos=Math.min(8,st.fallos+1);
+  const base=Math.min(F3_MAX_RETRY_MS,15000*Math.pow(2,st.fallos-1));
+  st.hasta=Date.now()+Math.min(F3_MAX_RETRY_MS,Math.round(base*(0.8+Math.random()*0.4)));
+  // Tras un fallo del pull, el siguiente turno es de envío; tras uno del
+  // envío, de lectura. Ninguna ruta puede monopolizar la recuperación.
+  st.motivo='backend-transitorio';st.requiereSondeo=origen!=='pull';return true;
+}
+function f3SyncOk({peticion=false}={}){
+  const st=f3SyncEstado();st.fallos=0;st.hasta=0;st.motivo='';st.requiereSondeo=false;
+  if(peticion){st.exitosOk++;st.ultimoExito=Date.now();}
+}
+function f3SyncObservarBloqueo(op,{falloBackend=true}={}){
+  const st=f3SyncEstado(),previa=op.observacionBackend;
+  // Evidencia del mismo contexto, posterior al fallo anterior. La fecha permite
+  // reconocer un éxito nuevo tras una recarga aunque la secuencia arranque en cero.
+  const huboExito=previa&&previa.contexto===st.scope&&st.ultimoExito!==null&&
+    (st.ultimoExito>previa.falloEn||st.ultimoExito===previa.falloEn&&st.exitosOk>previa.exitos);
+  op.observacionBackend={contexto:st.scope,falloEn:Date.now(),exitos:st.exitosOk};
+  if(!falloBackend||op.intentosBackend<20||!huboExito||op.alertaBackend)return false;
+  op.alertaBackend={desde:new Date().toISOString()};return true;
+}
+function f3SyncPausa(){const st=f3SyncEstado();if(st.hasta>Date.now()){st.pausas++;return true;}return false;}
+/* C02: fin control de red */
+
 function f3Backoff(intentos){
   const base=Math.min(F3_MAX_RETRY_MS,1000*Math.pow(2,Math.min(8,Math.max(0,intentos))));
   return Math.round(base*(0.75+Math.random()*0.5));
@@ -2483,6 +2555,8 @@ async function f3ProcesarUna(op){
   if(!f3Activo()||!enLinea) return false;
   if(op.estado==='bloqueada_v4'||op.estado==='dead_letter_v4'||op.estado==='pausado_licencia_v4'||op.estado==='confirmado_v4') return false;
   if(op.nextAttemptAt&&Date.parse(op.nextAttemptAt)>Date.now()) return false;
+  if(f3SyncPausa())return false;
+  const syncScope=f3SyncScope();
   try{
     op.estado='enviando_v4';op.lastAttemptAt=new Date().toISOString();await f3ActualizarOutbox(op);
     if(op.session) await f3AsegurarSesionRemota(op.session,op);
@@ -2507,13 +2581,22 @@ async function f3ProcesarUna(op){
       if(bloqueante){op.estado='esperando_excepcion_v4';op.ultimoError='F3_CIERRE_BLOQUEADO_POR_DIVERGENCIA_PREVIA';await f3ActualizarOutbox(op);return false;}
     }
     const data=await f3EnviarOperacion(op);
+    if(syncScope===f3SyncScope())f3SyncOk({peticion:true});
+    delete op.alertaBackend;delete op.observacionBackend;
     op.estado='confirmado_v4';op.confirmedAt=new Date().toISOString();op.resultado=clonarLocal(data);op.ultimoError=null;op.nextAttemptAt=null;
     f3MarcarCierreConfirmado(op);
     await f3ActualizarOutbox(op);
     if(String(op.operationType||'').startsWith('maestro_')) await f3ReactivarDependenciasPorMaestro(op);
     return true;
   }catch(e){
-    op.intentos=(Number(op.intentos)||0)+1;op.ultimoError=f3MensajeError(e);
+    const falloBackend=f3SyncEsTransitorio(e,{soloCaida:true});let nuevaAlerta=false;
+    if(syncScope===f3SyncScope())f3SyncFallo(e);
+    // Una caída no consume el presupuesto de errores de esta operación.
+    // El contador separado persiste para diagnóstico y para espaciar reintentos.
+    if(falloBackend)op.intentosBackend=(Number(op.intentosBackend)||0)+1;
+    else op.intentos=(Number(op.intentos)||0)+1;
+    if(syncScope===f3SyncScope())nuevaAlerta=f3SyncObservarBloqueo(op,{falloBackend});
+    op.ultimoError=f3MensajeError(e);
     if(f3EsLicencia(e)){
       op.estado='pausado_licencia_v4';op.nextAttemptAt=null;
     }else if(f3EsExcepcionManual(e)){
@@ -2524,7 +2607,9 @@ async function f3ProcesarUna(op){
     }else if(f3EsDependencia(e)){
       if(op.intentos>=F3_MAX_RETRY_ATTEMPTS) f3AgotarReintentos(op,op.ultimoError);
       else {op.estado='esperando_dependencia_v4';op.nextAttemptAt=new Date(Date.now()+30000).toISOString();}
-    }else if(f3EsRed(e)||f3EsCausalReintentable(e)){
+    }else if(falloBackend){
+      op.estado='reintento_v4';op.nextAttemptAt=new Date(Date.now()+f3Backoff(op.intentosBackend)).toISOString();
+    }else if(f3SyncEsTransitorio(e)||f3EsCausalReintentable(e)){
       if(op.intentos>=F3_MAX_RETRY_ATTEMPTS) f3AgotarReintentos(op,op.ultimoError);
       else {op.estado='reintento_v4';op.nextAttemptAt=new Date(Date.now()+f3Backoff(op.intentos)).toISOString();}
     }else if(op.intentos>=F3_MAX_GENERIC_ATTEMPTS){
@@ -2533,18 +2618,27 @@ async function f3ProcesarUna(op){
     }else {
       op.estado='reintento_v4';op.nextAttemptAt=new Date(Date.now()+f3Backoff(op.intentos)).toISOString();
     }
-    await f3ActualizarOutbox(op);return false;
+    await f3ActualizarOutbox(op);
+    if(nuevaAlerta&&syncScope===f3SyncScope())aviso('Una operación no se está pudiendo enviar. Revisá Sincronización. Los datos siguen guardados y se seguirá intentando.','bad');
+    return false;
   }
 }
 
 async function f3ProcesarOutbox({allowHidden=false}={}){
   if(typeof fiadoCorreccionActiva!=='undefined'&&fiadoCorreccionActiva||typeof fiadoHayCorreccionPendiente==='function'&&fiadoHayCorreccionPendiente())return false;
   if(f61SesionCerrada||!f3Activo()||!enLinea||(!allowHidden&&document.hidden)) return false;
+  if(f3SyncPausa())return false;
   if(f3Procesando){
     f3DrainPendiente=true;
     f3DrainPendienteAllowHidden=f3DrainPendienteAllowHidden||allowHidden;
     return false;
   }
+  if(typeof f32Descargando!=='undefined'&&f32Descargando||typeof f32HayPullPendiente==='function'&&(f32HayPullPendiente()||f32HaySondeoPendiente())&&!f32Procesando){
+    f3DrainPendiente=true;f3DrainPendienteAllowHidden=f3DrainPendienteAllowHidden||allowHidden;
+    if(typeof f32DespertarPendiente==='function')f32DespertarPendiente();
+    return false;
+  }
+  const syncScope=f3SyncScope();
   f3Procesando=true;
   try{
     await esperarPersistenciaLocal();
@@ -2558,6 +2652,7 @@ async function f3ProcesarOutbox({allowHidden=false}={}){
       // Orden causal por stream: si la primera operación todavía está en backoff,
       // ninguna posterior de esa misma caja la adelanta.
       for(const candidato of arr){
+        if(f61SesionCerrada||!enLinea||!f3Activo()||syncScope!==f3SyncScope()||f3SyncPausa())break;
         if(candidato.nextAttemptAt&&Date.parse(candidato.nextAttemptAt)>Date.now())break;
         if(procesadas>=30){quedanListas=true;break;}
         procesadas++;
@@ -2569,7 +2664,9 @@ async function f3ProcesarOutbox({allowHidden=false}={}){
     return true;
   }finally{
     f3Procesando=false;
-    if(f3DrainPendiente){
+    if(typeof f32HayPullPendiente==='function'&&(f32HayPullPendiente()||f32HaySondeoPendiente())){
+      f32DespertarPendiente();
+    }else if(f3DrainPendiente){
       const kickAllowHidden=f3DrainPendienteAllowHidden;
       f3DrainPendiente=false;
       f3DrainPendienteAllowHidden=false;
@@ -10692,13 +10789,16 @@ function vCaja(m){
           if(typeof document!=='undefined'&&document.getElementById('cierreCiegoPendiente'))render();
           try{
             if(pendiente.tarea)await pendiente.tarea.reintentar();else{pendiente.tarea=guardar(opCierre);await pendiente.tarea;}
-            await f3GuardarEstadoLocal();await backupAuto();
+            await f3GuardarEstadoLocal();const copiaLocalOk=await backupAuto();
             if(pendiente.usuario!==sesion?.user?.id||pendiente.comercio!==f3Estado.comercioId)return;
             cierreConteoPendienteUX=null;
         const reabrir=rev31ReabrirTrasCierre;rev31ReabrirTrasCierre=false;
         if(reabrir)vista='vender';
         globalThis.__miCajaVista='turno';
-        render(); aviso(reabrir?'Caja cerrada. Contá la plata para abrir el turno nuevo.':'Caja cerrada y respaldo guardado','ok');
+        const mensajeCierre=copiaLocalOk
+          ? (reabrir?'Caja cerrada. Contá la plata para abrir el turno nuevo.':'Caja cerrada y copia guardada en este dispositivo')
+          : 'Caja cerrada. No se pudo guardar la copia local.'+(reabrir?' Contá la plata para abrir el turno nuevo.':'');
+        render(); aviso(mensajeCierre,copiaLocalOk?'ok':'warn');
         cierreRecienteParaCompartir=nuevoCierre;
         modalEnviarResumen(nuevoCierre);
           }catch(error){
@@ -11123,25 +11223,18 @@ function backupCloudScope(){
   return {tabla:'backups_kiosco',id:sesion.user.id};
 }
 async function backupAuto(){
-  const fecha=new Date().toISOString();
-  const copia={fecha,db:deepCopy(db)};
-  let ok=false;
-  const cloud=backupCloudScope();
-  if(cloud){
-    try{
-      const {error}=await sb.from(cloud.tabla).insert({comercio_id:cloud.id,fecha,db:copia.db});
-      if(error) throw error;
-      ok=true;
-      // Retención: dejamos las 20 copias más recientes del comercio.
-      const {data:viejos}=await sb.from(cloud.tabla).select('id').eq('comercio_id',cloud.id).order('fecha',{ascending:false}).range(20,99);
-      if(viejos&&viejos.length) await sb.from(cloud.tabla).delete().eq('comercio_id',cloud.id).in('id',viejos.map(x=>x.id));
-    }catch(e){ console.error('Backup nube:',e); }
-  }
-  // F1: la copia local de emergencia también vive en IndexedDB y no consume la cuota de localStorage.
-  const okLocal=await guardarBackupLocalIdb(copia).then(()=>true).catch(()=>false);
-  ok=ok||okLocal;
-  if(ok){ db.config.ultBackup=fecha; guardar(); }
-  return ok;
+  let fecha;
+  // Contención de estabilidad: los snapshots completos no se envían a PostgreSQL.
+  try{
+    fecha=new Date().toISOString();
+    const copia={fecha,db:deepCopy(db)};
+    if(!await guardarBackupLocalIdb(copia))return false;
+  }catch(e){console.error('Backup local:',e);return false;}
+  // La copia ya existe: un fallo del metadato no deshace el cierre ni el respaldo.
+  db.config.ultBackup=fecha;
+  try{await guardar();}
+  catch(e){console.warn('Fecha de copia local pendiente de guardar:',e);}
+  return true;
 }
 async function obtenerBackupAuto(){
   const cloud=backupCloudScope();
@@ -13713,53 +13806,122 @@ if(typeof module!=='undefined'&&module.exports){
  */
 
 const F32_POLL_MS=15000;
+const F32_PUSH_WAIT_MS=20000;
 let f32Timer=null;
 let f32Procesando=false;
+let f32Descargando=false,f32EsperaLecturaAgotada=false;
+let f32Habilitado=false,f32Generacion=0,f32PendienteScope='';
 
 // Instala aislamiento de turno por device y contador por caja antes del primer pull operacional.
 f32bInstalarCompatMulticaja();
 
+function f32PuedeDescargar(){
+  if(!f32Habilitado||f61SesionCerrada||!enLinea||document.hidden||!f3Activo())return false;
+  if(typeof stockAjustePendienteUX!=='undefined'&&stockAjustePendienteUX)return false;
+  if(typeof fiadoCorreccionActiva!=='undefined'&&fiadoCorreccionActiva||typeof fiadoHayCorreccionPendiente==='function'&&fiadoHayCorreccionPendiente())return false;
+  return true;
+}
+function f32HayPullPendiente(){
+  return f32PuedeDescargar()&&!!f32PendienteScope&&f32PendienteScope===f3SyncScope();
+}
+function f32HaySondeoPendiente(){
+  return f32PuedeDescargar()&&f3SyncEstado().requiereSondeo;
+}
+function f32Planificar(ms=F32_POLL_MS){
+  if(!f32Habilitado)return;
+  if(f32Timer)clearTimeout(f32Timer);
+  const generacion=f32Generacion,scope=f3SyncScope(),restante=Math.max(0,f3SyncEstado().hasta-Date.now());
+  f32Timer=setTimeout(async()=>{
+    if(generacion!==f32Generacion)return;
+    f32Timer=null;
+    if(scope!==f3SyncScope()){f32DetenerPull();return;}
+    try{await f32SincronizarAhora();}catch(e){console.warn('F3.2 pull:',e);}
+    finally{if(generacion===f32Generacion&&f32Habilitado&&!f32Timer)f32Planificar();}
+  },Math.max(ms,restante));
+}
+function f32DespertarPendiente(){
+  if((f32HayPullPendiente()||f32HaySondeoPendiente())&&!f32Descargando)f32Planificar(typeof f3Procesando!=='undefined'&&f3Procesando?1000:0);
+}
+function f32DrenarEnviosPendientes(scope){
+  if(scope===f3SyncScope()&&f3DrainPendiente&&!f32HayPullPendiente()&&!f32HaySondeoPendiente()&&!f3SyncPausa()&&!f61SesionCerrada&&enLinea){
+    const allowHidden=f3DrainPendienteAllowHidden;f3DrainPendiente=false;f3DrainPendienteAllowHidden=false;
+    queueMicrotask(()=>f3ProcesarOutbox({allowHidden}).catch(e=>console.warn('F3 drain tras pull:',e)));
+  }
+}
 async function f32SincronizarAhora(opts={}){
   if(typeof stockAjustePendienteUX!=='undefined'&&stockAjustePendienteUX)return {ok:false,skip:true,reason:'stock-adjustment'};
   if(typeof fiadoCorreccionActiva!=='undefined'&&fiadoCorreccionActiva||typeof fiadoHayCorreccionPendiente==='function'&&fiadoHayCorreccionPendiente())return {ok:false,skip:true,reason:'fiado-correction'};
-  if(f32Procesando||!f3Activo()||!enLinea||document.hidden) return {ok:false,skip:true};
-  if(typeof f3Procesando!=='undefined'&&f3Procesando) return {ok:false,skip:true,reason:'push-running'};
-  f32Procesando=true;
+  if(f61SesionCerrada||!f3Activo()||!enLinea||document.hidden)return {ok:false,skip:true,reason:'inactive'};
+  if(f32Procesando)return {ok:false,skip:true,reason:'pull-running'};
+  if(f3SyncPausa()){f32Planificar();return {ok:false,skip:true,reason:'backend-backoff'};}
+  if(typeof f3Procesando!=='undefined'&&f3Procesando){
+    f32PendienteScope=f3SyncScope();f32Planificar(1000);
+    return {ok:false,skip:true,reason:'push-running'};
+  }
+  const generacion=f32Generacion,scope=f3SyncScope(),esperabaPush=f32HayPullPendiente()||f32HaySondeoPendiente();
+  let limiteEnvios=null;
+  f32PendienteScope='';f32Procesando=true;
   try{
-    // Push primero: reduce la ventana en la que un eco propio puede llegar antes del ACK local.
-    await f3ProcesarOutbox();
-    if(typeof f3Procesando!=='undefined'&&f3Procesando) return {ok:false,skip:true,reason:'push-running'};
-    return await f32PullV4(opts);
-  }finally{f32Procesando=false;}
+    // Si ya esperó un push o venció una pausa global, probar la lectura antes
+    // de más escrituras: una ruta rota no debe impedir un pull sano.
+    if(!esperabaPush)await f3ProcesarOutbox();
+    if(scope!==f3SyncScope()||f61SesionCerrada||!enLinea||!f3Activo()||document.hidden)return {ok:false,skip:true,reason:'inactive'};
+    if(typeof f3Procesando!=='undefined'&&f3Procesando){f32PendienteScope=scope;return {ok:false,skip:true,reason:'push-running'};}
+    if(f3SyncPausa())return {ok:false,skip:true,reason:'backend-backoff'};
+    // Consumir el turno de sondeo: si falla, f3SyncFallo lo vuelve a pedir.
+    // Si se cuelga, el límite de exclusión sigue dejando pasar escrituras.
+    f3SyncEstado().requiereSondeo=false;
+    f32Descargando=true;f32EsperaLecturaAgotada=false;
+    // Solo vence la exclusión del envío: no fingimos terminar/cancelar un pull,
+    // no iniciamos otro pull y no cortamos escrituras que podrían haber llegado.
+    limiteEnvios=setTimeout(()=>{
+      f32Descargando=false;f32EsperaLecturaAgotada=true;
+      f32DrenarEnviosPendientes(scope);
+    },F32_PUSH_WAIT_MS);
+    const result=await f32PullV4(opts);
+    if(scope===f3SyncScope()&&result&&result.ok===true)f3SyncOk({peticion:true});
+    return result;
+  }catch(e){if(scope===f3SyncScope())f3SyncFallo(e,{origen:'pull'});throw e;}
+  finally{
+    if(limiteEnvios)clearTimeout(limiteEnvios);
+    f32Descargando=false;f32Procesando=false;
+    if(generacion===f32Generacion&&scope===f3SyncScope()){
+      f32Planificar(f32HayPullPendiente()?1000:F32_POLL_MS);
+      f32DrenarEnviosPendientes(scope);
+    }
+  }
 }
-function f32DetenerPull(){if(f32Timer){clearInterval(f32Timer);f32Timer=null;}}
+function f32DetenerPull(){
+  f32Habilitado=false;f32Generacion++;f32PendienteScope='';
+  if(f32Timer){clearTimeout(f32Timer);f32Timer=null;}
+}
 function f32ProgramarPull(){
   f32DetenerPull();
-  if(f3Activo()) f32Timer=setInterval(()=>{f32SincronizarAhora().catch(e=>console.warn('F3.2 pull:',e));},F32_POLL_MS);
+  if(f3Activo()&&!f61SesionCerrada){f32Habilitado=true;f32Planificar();}
 }
 
 const f32F3InicializarBase=f3Inicializar;
 f3Inicializar=async function(...args){
   const ok=await f32F3InicializarBase.apply(this,args);
-  if(ok){f32bInstalarCompatMulticaja();f32ProgramarPull();if(enLinea)setTimeout(()=>f32SincronizarAhora().catch(e=>console.warn('F3.2 inicial:',e)),600);}
+  if(ok){f32bInstalarCompatMulticaja();f32ProgramarPull();if(enLinea)f32Planificar(600);}
   else f32DetenerPull();
   return ok;
 };
 const f32F3ActivarShadowBase=f3ActivarShadow;
 f3ActivarShadow=async function(...args){
   const r=await f32F3ActivarShadowBase.apply(this,args);f32bInstalarCompatMulticaja();f32ProgramarPull();
-  if(enLinea)setTimeout(()=>f32SincronizarAhora().catch(e=>console.warn('F3.2 activar:',e)),100);return r;
+  if(enLinea)f32Planificar(100);return r;
 };
 const f32F3DesactivarShadowBase=f3DesactivarShadow;
 f3DesactivarShadow=async function(...args){f32DetenerPull();return f32F3DesactivarShadowBase.apply(this,args);};
 
-window.addEventListener('online',()=>{if(!f3Activo())return;f32ProgramarPull();setTimeout(()=>f32SincronizarAhora().catch(e=>console.warn('F3.2 online:',e)),900);});
-window.addEventListener('visibilitychange',()=>{if(!document.hidden&&f3Activo()&&enLinea)f32SincronizarAhora().catch(e=>console.warn('F3.2 visible:',e));});
+window.addEventListener('online',()=>{if(!f3Activo()||f61SesionCerrada)return;f32ProgramarPull();f32Planificar(900);});
+window.addEventListener('visibilitychange',()=>{if(!document.hidden&&f3Activo()&&enLinea&&!f61SesionCerrada){if(!f32Habilitado)f32ProgramarPull();f32Planificar(100);}});
 
 window.MiComercioF32={
   version:F32B_VERSION,sliceA:F32_VERSION,sliceB:F32B_VERSION,
   sync:f32SincronizarAhora,pull:f32PullV4,pullMaestros:f32PullMaestrosV4,pullOperaciones:f32PullOperacionesV4,
-  estado:()=>clonarLocal(f32bEstado()),programar:f32ProgramarPull,detener:f32DetenerPull
+  estado:()=>clonarLocal(f32bEstado()),diagnostico:()=>{const st=f3SyncEstado();return {fallosTransitorios:st.fallos,reintentarEn:st.hasta||null,motivo:st.motivo,pausas:st.pausas,pullPendiente:f32HayPullPendiente(),descargando:f32Descargando,esperaLecturaAgotada:f32EsperaLecturaAgotada};},programar:f32ProgramarPull,detener:f32DetenerPull
 };
 if(window.MiComercioF3){
   window.MiComercioF3.pullMaestros=f32PullMaestrosV4;
@@ -13856,7 +14018,7 @@ function f33EvaluarLicencia(license,{nowMs=Date.now(),online=true,toleranceMs=F3
 function f33ObservarReloj(state,nowMs=Date.now()){
   const s=f33NormalizarEstado(state);s.license.lastObservedWallMs=Math.max(f33Num(s.license.lastObservedWallMs),f33Num(nowMs));s.updatedAt=new Date(nowMs).toISOString();return s;
 }
-function f33EsProblema(op){return !!op&&(F33_PROBLEM_STATES.has(op.estado)||op.estado==='pausado_licencia_v4');}
+function f33EsProblema(op){return !!op&&(F33_PROBLEM_STATES.has(op.estado)||op.estado==='pausado_licencia_v4'||!!op.alertaBackend&&['pendiente_v4','enviando_v4','reintento_v4','esperando_dependencia_v4'].includes(op.estado));}
 function f33EsVisible(op){return !!op&&F33_VISIBLE_STATES.has(op.estado);}
 function f33PuedeReintentar(op,licEval){
   if(!op) return {ok:false,code:'F33_OP_FALTANTE'};
@@ -13957,8 +14119,9 @@ function f33PuedeReactivarCierreNormal(closeOp,allOutbox){
 function f33ContarOutbox(rows){
   const r={pendientes:0,problemas:0,deadLetter:0,excepciones:0,licencia:0,descartadas:0};
   for(const o of rows||[]){
-    if(['pendiente_v4','enviando_v4','reintento_v4','esperando_dependencia_v4'].includes(o.estado))r.pendientes++;
-    if(F33_PROBLEM_STATES.has(o.estado))r.problemas++;
+    const alertaBackend=o.alertaBackend&&['pendiente_v4','enviando_v4','reintento_v4','esperando_dependencia_v4'].includes(o.estado);
+    if(['pendiente_v4','enviando_v4','reintento_v4','esperando_dependencia_v4'].includes(o.estado)&&!alertaBackend)r.pendientes++;
+    if(F33_PROBLEM_STATES.has(o.estado)||alertaBackend)r.problemas++;
     if(o.estado==='dead_letter_v4')r.deadLetter++;
     if(o.estado==='esperando_excepcion_v4'||o.estado==='bloqueada_v4')r.excepciones++;
     if(o.estado==='pausado_licencia_v4')r.licencia++;
@@ -14372,9 +14535,11 @@ function f33UIOpHtml(op,rows){
   let closeEx=false;if(op.operationType==='cerrar_sesion_caja_v4'&&['esperando_excepcion_v4','bloqueada_v4','dead_letter_v4'].includes(op.estado)){
     try{f33ConstruirCierreExcepcion(op,rows,{rol:f5RolActual()});closeEx=true;}catch(_e){}
   }
+  const alertaBackend=op.alertaBackend&&['pendiente_v4','enviando_v4','reintento_v4','esperando_dependencia_v4'].includes(op.estado);
   return `<div class="f33-op">
-    <div class="f33-op-top"><div class="f33-op-title">${f33Esc(f33OperacionLabel(op))}</div><div class="f33-state">${f33Esc(op.estado)}</div></div>
+    <div class="f33-op-top"><div class="f33-op-title">${f33Esc(f33OperacionLabel(op))}</div><div class="f33-state">${alertaBackend?'No se puede enviar':f33Esc(op.estado)}</div></div>
     <div class="f33-meta">seq ${f33Num(op.localSeq)}.${f33Num(op.opOrder)} · ${f33Esc(op.operationId||'')}</div>
+    ${alertaBackend?'<div class="f33-err">Esta operación sigue sin enviarse aunque se reciben datos del servidor. Puede haber otras de esta caja esperando detrás. Los datos están guardados y se seguirá intentando.</div>':''}
     ${op.ultimoError?`<div class="f33-err">${f33Esc(op.ultimoError)}</div>`:''}
     ${op.estado===F33_DISCARDED_STATE?`<div class="f33-err" style="color:var(--tema-aviso-texto,#6b4e00);background:var(--tema-aviso-fondo,#fff9e8)">Descartada: ${f33Esc(op.f33&&op.f33.motivo||'')}</div>`:''}
     <div class="f33-actions">

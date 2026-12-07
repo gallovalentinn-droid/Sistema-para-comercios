@@ -12,6 +12,10 @@ function sourceOf(name) {
   assert.ok(end > match.index, `función incompleta: ${name}`);
   return html.slice(match.index, end + 2);
 }
+function syncRedSource(){
+  const a=html.indexOf('/* C02: control de red'),b=html.indexOf('/* C02: fin control de red */',a);
+  assert.ok(a>=0&&b>a);return html.slice(a,b);
+}
 function context(code, values) {
   vm.createContext(values);
   vm.runInContext(code, values);
@@ -93,7 +97,7 @@ test('al reabrir envía todas las operaciones pendientes del mismo turno en orde
     comercioId: 'comercio', streamKey: 'caja-1', localSeq, opOrder: 0,
     createdAt: `2026-09-25T10:00:0${localSeq}Z`, nextAttemptAt: null,
   }));
-  const ctx = context(`${sourceOf('f3ProcesarOutbox')}\nthis.drenar=f3ProcesarOutbox;`, {
+  const ctx = context(`${syncRedSource()}\n${sourceOf('f3ProcesarOutbox')}\nthis.drenar=f3ProcesarOutbox;`, {
     f3Activo: () => true, enLinea: true, f61SesionCerrada: false, document: { hidden: false },
     f3Procesando: false, f3DrainPendiente: false, f3DrainPendienteAllowHidden: false,
     f3Estado: { comercioId: 'comercio' },
@@ -112,7 +116,7 @@ test('una operación fallida bloquea las siguientes del mismo turno, sin frenar 
     { operationId: 'caja1-b', streamKey: 'caja-1', localSeq: 2 },
     { operationId: 'caja2-a', streamKey: 'caja-2', localSeq: 1 },
   ].map(o => ({ ...o, schemaVersion: 4, estado: 'pendiente_v4', comercioId: 'comercio', createdAt: '2026-09-25T10:00:00Z' }));
-  const ctx = context(`${sourceOf('f3ProcesarOutbox')}\nthis.drenar=f3ProcesarOutbox;`, {
+  const ctx = context(`${syncRedSource()}\n${sourceOf('f3ProcesarOutbox')}\nthis.drenar=f3ProcesarOutbox;`, {
     f3Activo: () => true, enLinea: true, f61SesionCerrada: false, document: { hidden: false },
     f3Procesando: false, f3DrainPendiente: false, f3DrainPendienteAllowHidden: false,
     f3Estado: { comercioId: 'comercio' },

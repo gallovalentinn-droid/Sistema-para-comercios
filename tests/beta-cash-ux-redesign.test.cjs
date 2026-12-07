@@ -78,7 +78,8 @@ test('Caja guía el cierre en contar, revisar y decidir cuánto queda', () => {
   assert.match(caja, /id="quedaCajaGeneral"/);
   assert.match(caja, /const mostrarPasoCaja=/);
   assert.match(caja, /if\(!conteosCajaCompletos\(\)\)/);
-  assert.match(caja, /globalThis\.__miCajaVista='turno';\s*render\(\); aviso\(reabrir/);
+  assert.match(caja, /globalThis\.__miCajaVista='turno';/);
+  assert.match(caja, /render\(\); aviso\(mensajeCierre,copiaLocalOk\?'ok':'warn'\)/);
 });
 
 test('Registrar egreso es una acción operativa azul y usa el modal rediseñado', () => {
@@ -98,6 +99,6 @@ test('el rediseño de Caja publica una identidad de caché nueva y alineada', ()
   const identity = text.match(/const MICOMERCIO_BUILD=Object\.freeze\((\{[\s\S]*?\})\);/);
   assert.ok(identity, 'falta la identidad del build');
   const build = vm.runInNewContext(`(${identity[1]})`);
-  assert.equal(build.packageRevision, 110);
-  assert.match(sw, /micomercio-beta-6\.0\.0-f6-rc2-rev110/);
+  assert.equal(build.packageRevision, 111);
+  assert.match(sw, /micomercio-beta-6\.0\.0-f6-rc2-rev111/);
 });
