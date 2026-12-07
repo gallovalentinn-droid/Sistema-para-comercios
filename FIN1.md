@@ -16,6 +16,28 @@ Ningún número se muestra al comercio: las RPC existen solo en la base sintéti
 - Los importes son `numeric` exacto al centavo. Las cantidades quedan en decimal (venta por peso).
 - El diccionario de métricas `fin-dic-v1` es el de la etapa 0, en `entregables/fintech-etapa0-2026-12-03/`.
 
+## Cotejo periódico en laboratorio — 07/12/2026
+
+`fin_private.cotejo_periodico(comercio, ventana)` revisa por defecto 30 días operativos, incluido el actual. Admite de 1 a 92 días y respeta el inicio de la historia cargada. Compara contribuciones y agregados con las fuentes y recalcula los días que difieren. Una transacción que confirma después de que el cursor pasó su marca se recupera tras un cotejo exitoso si su día efectivo sigue en la ventana. Para una corrección anterior a la ventana, se conserva el cotejo manual por rango explícito.
+
+Cada comercio tiene su propia marca de último éxito. Se comparte el bloqueo de `procesar_lote` y `cargar_historia`. Si el comercio está ocupado, el disparador puede reintentar en el siguiente pulso. Los días reparados y la marca se confirman juntos. Si falla la reparación, la próxima llamada puede reintentar. Los cursores incrementales y el corte publicado por el lote conservan su significado.
+
+El disparador de laboratorio `tools/fin/cotejo-local.cjs` está limitado al contenedor `supabase_db_micomercio-prueba-local` y a la base `fin_resumen_test_20261203`. Requiere una instalación autorizada del candidato en esa base y el UUID de un comercio sintético con proyección inicializada. Con el candidato disponible, se inicia en primer plano mediante `node tools/fin/cotejo-local.cjs <uuid-comercio-sintético>` y se detiene con Ctrl+C. Pulsa al iniciar y un minuto después de cada respuesta. La base limita el trabajo efectivo a una vez por hora después del último éxito. Para un solo pulso de 30 días se puede pasar `30 --una-vez` después del UUID.
+
+La regresión mantiene abierta la primera transacción mientras confirma una segunda y procesa el lote. Comprueba que el cursor saltó la primera, que el cotejo recupera el ticket y el importe exacto, y que la referencia independiente queda sin diferencias. Las pruebas cubren además un lote activo, aislamiento entre comercios, permisos, límites de ventana y cobertura, repetición dentro y fuera de la hora y fallo al reparar el segundo día. El candidato se ejercita bajo `ROLLBACK` en el laboratorio.
+
+Controles causales del cotejo periódico, 07/12: 5 mutaciones y las 5 hacen fallar la fixture:
+
+- quitar la cadencia de una hora;
+- ignorar el inicio de la historia;
+- ampliar la ventana máxima;
+- no exigir la historia inicializada;
+- no reparar.
+
+El caso "sin historia" usa un comercio real sin proyección, no un UUID inexistente. Con un UUID inexistente la mutación solo se detectaba por accidente.
+
+Verificación local del 07/12/2026. **757/757 pruebas Node**, sin omisiones, con `FIN_SQL_TEST`, `MP_SQL_TEST` y `PESO_SQL_TEST`. El verificador del manifiesto detectó un hash preexistente distinto en `supabase/migrations/20261124134951_presentaciones_mismo_peso.sql`. El archivo coincide byte por byte con `HEAD`. Sin instalación persistente del candidato ni verificación pública en esta etapa.
+
 ## Verificación
 
 ### Verificado localmente (Docker, base sintética `fin_resumen_test_20261203`)
@@ -54,7 +76,7 @@ Otros resultados:
 - **Hueco por orden de commit (real, no simulado):** una transacción lenta toma su marca antes que otra que confirma primero.
   - El lote pierde esa venta: es la limitación conocida de los cursores keyset.
   - `cotejar(..., reparar => true)` la detecta y la repara, y después la referencia coincide.
-  - **Consecuencia para producción:** el mecanismo tiene que incluir un cotejo periódico de los últimos días, o un margen de seguridad en el cursor.
+  - El disparador de laboratorio llama al cotejo privado con la ventana operativa descrita arriba.
 
 ### Medición de carga (local, `tools/fin/medir-carga.cjs`)
 
@@ -92,7 +114,10 @@ Lectura:
 
 ### Suite completa
 
-`node --test --test-concurrency=1 tests/*.test.cjs` con `FIN_SQL_TEST`, `MP_SQL_TEST` y `PESO_SQL_TEST`: 756 pruebas, 0 fallas. Las 3 de peso se corrieron aparte con su compuerta.
+`node --test --test-concurrency=1 tests/*.test.cjs` con `FIN_SQL_TEST`, `MP_SQL_TEST` y `PESO_SQL_TEST`:
+
+- 03/12: 756 pruebas, 0 fallas (las 3 de peso se corrieron aparte);
+- 07/12, con el cotejo periódico: 757/757, sin omisiones.
 
 ### Verificado en el entorno público
 
@@ -100,7 +125,7 @@ Nada: no corresponde en esta etapa.
 
 ## Pendiente antes de producción (cada paso con autorización)
 
-1. Elegir el mecanismo que dispara los lotes: cron en la base, Edge Function programada o al abrir el resumen. Debe incluir el cotejo periódico.
+1. Medir en el piloto la ventana y frecuencia necesarias y elegir el disparador de producción para lotes y cotejo. El disparador local solo apunta a la base sintética.
 2. Resolver la marca de `mp_private.receipts`.
 3. Validar con el dueño la clasificación de egresos y la lista de motivos libres.
 4. Crear los índices con `CONCURRENTLY` y medir sobre producción en solo lectura.

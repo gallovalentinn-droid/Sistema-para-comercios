@@ -9,10 +9,11 @@ const enabled=process.env.FIN_SQL_TEST==='true';
 const container='supabase_db_micomercio-prueba-local';
 const database='fin_resumen_test_20261203';
 const root=path.join(__dirname,'..');
+const psqlArgs=['exec','-i',container,'psql','-X','-q','-tA','-v','ON_ERROR_STOP=1','-U','postgres','-d',database];
 
 function psql(query){
   return new Promise((resolve,reject)=>{
-    const child=execFile('docker',['exec','-i',container,'psql','-X','-q','-tA','-v','ON_ERROR_STOP=1','-U','postgres','-d',database],
+    const child=execFile('docker',psqlArgs,
       {maxBuffer:8*1024*1024},(e,out,err)=>e?reject(new Error(err||e.message)):resolve({out:out.trim(),err}));
     child.stdin.end(query);
   });
@@ -23,6 +24,36 @@ const fin1=()=>sinTransaccion(fs.readFileSync(path.join(root,'FIN1-RESUMEN-PROYE
 const fixture=()=>sinTransaccion(fs.readFileSync(path.join(root,'supabase/tests/fin/resumen.sql'),'utf8'),'rollback;');
 const enRollback=cuerpo=>'begin;\n'+cuerpo+'\nrollback;\n';
 const esperar=ms=>new Promise(r=>setTimeout(r,ms));
+
+async function conTransaccionAbierta(query, entreCommits){
+  let child;
+  let listo;
+  let error;
+  const abierta=new Promise((resolve,reject)=>{listo=resolve; error=reject;});
+  const terminada=new Promise(resolve=>{
+    child=execFile('docker',psqlArgs,{timeout:30000},(err,out,stderr)=>{
+      if(err) error(new Error(stderr||err.message));
+      else error(new Error('psql terminó antes de confirmar que la transacción estaba abierta'));
+      resolve(err);
+    });
+    child.stdin.on('error',error);
+    let stderr='';
+    child.stderr.on('data',data=>{
+      stderr+=data;
+      if(stderr.includes('FIN_TRANSACCION_ABIERTA')) listo();
+    });
+    child.stdin.write(`begin;\n${query}\n\\warn FIN_TRANSACCION_ABIERTA\n`);
+  });
+  try{
+    await abierta;
+    await entreCommits();
+    child.stdin.end('commit;\n');
+    assert.equal(await terminada,null);
+  }finally{
+    if(!child.stdin.writableEnded) child.stdin.end('rollback;\n');
+    await terminada;
+  }
+}
 
 test('FIN1 en base sintética',{skip:!enabled},async t=>{
   assert.equal(await sql("select current_database()"),database);
@@ -42,7 +73,8 @@ test('FIN1 en base sintética',{skip:!enabled},async t=>{
 
   // Escenarios con transacciones reales y confirmadas: un comercio propio que se borra al final.
   const C='c0000000-0000-4000-8000-0000000000f1',dueno='c0000000-0000-4000-8000-0000000000f2',caja='c0000000-0000-4000-8000-0000000000f3',
-    dev='c0000000-0000-4000-8000-0000000000f4',ses='c0000000-0000-4000-8000-0000000000f5',dia='2026-11-20';
+    dev='c0000000-0000-4000-8000-0000000000f4',ses='c0000000-0000-4000-8000-0000000000f5';
+  const dia=await sql("select ((now() at time zone 'America/Argentina/Buenos_Aires')::date - 1)::text");
   let seq=0;
   const venta=(monto,marca='now()')=>{const id=crypto.randomUUID();seq++;return `
     insert into public.ventas(id, comercio_id, legacy_id, caja_sesion_id, device_id, ticket_seq, ticket_ref,
@@ -90,21 +122,44 @@ test('FIN1 en base sintética',{skip:!enabled},async t=>{
       assert.equal(await sql(`select count(*) - count(distinct (fuente, id_origen, componente)) from fin_private.contribuciones where comercio_id='${C}'`),'0');
     });
 
-    await t.test('hueco real por orden de commit: el lote lo pierde, el cotejo lo detecta y lo repara',async()=>{
+    await t.test('el cotejo periódico repara un hueco confirmado fuera de orden sin mover el cursor',async()=>{
       // La transacción lenta toma su marca (now()) antes que una venta confirmada después.
-      const lenta=psql(`begin; ${venta(400)} select pg_sleep(1.5); commit;`);
-      await esperar(400);
-      await sql(venta(500));
-      await sql(`select fin_private.procesar_lote('${C}')`);
-      await lenta;
+      await conTransaccionAbierta(venta(400.17), async()=>{
+        await sql(venta(500.02));
+        await sql(`select fin_private.procesar_lote('${C}')`);
+      });
       await sql(`select fin_private.procesar_lote('${C}')`);
       assert.equal(await tickets(),'4','se esperaba que el cursor saltara la venta lenta');
       assert.notEqual(await referencia(),'0');
-      const cotejo=JSON.parse(await sql(`select fin_private.cotejar('${C}','${dia}','${dia}', true)`));
-      assert.deepEqual(cotejo.dias_con_diferencia,[dia]);
-      assert.equal(await tickets(),'5');
-      assert.equal(await referencia(),'0');
-      assert.deepEqual(JSON.parse(await sql(`select fin_private.cotejar('${C}','${dia}','${dia}')`)).dias_con_diferencia,[]);
+      const r=await sql(enRollback(fin1()+`
+        create temp table estado_antes as select * from fin_private.estado where comercio_id='${C}';
+        create temp table cursores_antes as select * from fin_private.cursores where comercio_id='${C}';
+        select fin_private.cotejo_periodico('${C}', 2);
+        select tickets, vendido, cobrado_efectivo from fin_private.diario where comercio_id='${C}' and dia='${dia}';
+        select count(*) from fin_private.comparar_referencia('${C}','${dia}','${dia}');
+        select fin_private.cotejo_periodico('${C}', 2);
+        select count(*) from (select * from fin_private.cursores where comercio_id='${C}' except select * from cursores_antes) d;
+        select count(*) from (select * from fin_private.estado where comercio_id='${C}' except select * from estado_antes) d;
+      `));
+      const [cotejo, dinero, diferencias, repetido, cursores, estado]=r.split(/\r?\n/);
+      assert.deepEqual(JSON.parse(cotejo).dias_con_diferencia,[dia]);
+      assert.equal(JSON.parse(cotejo).dias_revisados,2);
+      assert.equal(dinero,'5|6900.19|6900.19');
+      assert.equal(diferencias,'0');
+      assert.equal(JSON.parse(repetido).estado,'vigente');
+      assert.equal(cursores,'0');
+      assert.equal(estado,'0');
+      assert.equal(await tickets(),'4','el candidato se probó bajo rollback');
+    });
+
+    await t.test('un lote activo difiere el cotejo sin marcarlo como ejecutado', async()=>{
+      await conTransaccionAbierta(`select pg_advisory_xact_lock(hashtextextended('fin_private.lote:${C}', 0));`, async()=>{
+        const r=await sql(enRollback(fin1()+`
+          select fin_private.cotejo_periodico('${C}');
+          select count(*) from fin_private.estado_cotejo where comercio_id='${C}';
+        `));
+        assert.deepEqual(r.split(/\r?\n/).map(JSON.parse),[{estado:'ocupado'},0]);
+      });
     });
   }finally{
     await limpiar();

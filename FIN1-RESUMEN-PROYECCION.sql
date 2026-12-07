@@ -87,11 +87,17 @@ create table if not exists fin_private.estado (
   version text not null
 );
 
+create table if not exists fin_private.estado_cotejo (
+  comercio_id uuid primary key,
+  ultimo_cotejo_at timestamptz not null
+);
+
 alter table fin_private.contribuciones enable row level security;
 alter table fin_private.diario enable row level security;
 alter table fin_private.dias_pendientes enable row level security;
 alter table fin_private.cursores enable row level security;
 alter table fin_private.estado enable row level security;
+alter table fin_private.estado_cotejo enable row level security;
 
 -- ---------------------------------------------------------------- reglas puras
 create or replace function fin_private.version() returns text
@@ -432,6 +438,9 @@ begin
   if p_desde is null or p_hasta is null or p_hasta < p_desde or p_hasta - p_desde > 92 then
     raise exception 'FIN_PERIODO_INVALIDO';
   end if;
+  if p_reparar then
+    perform pg_advisory_xact_lock(hashtextextended('fin_private.lote:' || p_comercio::text, 0));
+  end if;
   for v_dia in select d::date from generate_series(p_desde, p_hasta, interval '1 day') d loop
     v_rev := v_rev + 1;
     select count(*) into v_dif from (
@@ -465,6 +474,46 @@ begin
     end if;
   end loop;
   return jsonb_build_object('dias_revisados', v_rev, 'dias_con_diferencia', to_jsonb(v_dias), 'reparado', p_reparar);
+end $$;
+
+-- Trabajo privado por comercio. El llamador puede pulsar con mayor frecuencia que el cotejo.
+-- La reparación y la marca de éxito pertenecen a la misma transacción.
+create or replace function fin_private.cotejo_periodico(p_comercio uuid, p_ventana integer default 30)
+returns jsonb language plpgsql set search_path = '' as $$
+declare
+  v_inicio timestamptz;
+  v_ultimo timestamptz;
+  v_historia date;
+  v_desde date;
+  v_hasta date;
+  v_resultado jsonb;
+begin
+  if p_comercio is null then raise exception 'FIN_COMERCIO_REQUERIDO'; end if;
+  if p_ventana is null or p_ventana not between 1 and 92 then raise exception 'FIN_VENTANA_INVALIDA'; end if;
+
+  if not pg_try_advisory_xact_lock(hashtextextended('fin_private.lote:' || p_comercio::text, 0)) then
+    return jsonb_build_object('estado', 'ocupado');
+  end if;
+
+  select historia_desde into v_historia from fin_private.estado where comercio_id = p_comercio;
+  if v_historia is null then return jsonb_build_object('estado', 'sin_cobertura'); end if;
+
+  v_inicio := clock_timestamp();
+  select ultimo_cotejo_at into v_ultimo from fin_private.estado_cotejo where comercio_id = p_comercio;
+  if v_ultimo > v_inicio - interval '1 hour' then
+    return jsonb_build_object('estado', 'vigente', 'ultimo_cotejo_at', v_ultimo);
+  end if;
+
+  v_hasta := private.business_date(p_comercio, v_inicio);
+  v_desde := greatest(v_historia, v_hasta - (p_ventana - 1));
+  if v_desde > v_hasta then return jsonb_build_object('estado', 'sin_cobertura'); end if;
+
+  v_resultado := fin_private.cotejar(p_comercio, v_desde, v_hasta, true);
+  v_ultimo := clock_timestamp();
+  insert into fin_private.estado_cotejo (comercio_id, ultimo_cotejo_at) values (p_comercio, v_ultimo)
+  on conflict (comercio_id) do update set ultimo_cotejo_at = excluded.ultimo_cotejo_at;
+  return v_resultado || jsonb_build_object('estado', 'ejecutado', 'desde', v_desde, 'hasta', v_hasta,
+                                           'ultimo_cotejo_at', v_ultimo);
 end $$;
 
 -- Modo comparación: cálculo independiente desde las tablas de negocio, sin usar contribuciones.

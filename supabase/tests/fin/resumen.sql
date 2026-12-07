@@ -40,6 +40,7 @@ declare
   d1 date := '2026-11-10'; d2 date := '2026-11-11';
   r jsonb; h1 text; h2 text; n integer; x numeric; s text; vuelta jsonb; total_items integer := 0;
   cursores_antes text; claves text[] := '{}';
+  hoy date; historia_antes date; marca_cotejo timestamptz;
   dd fin_private.diario;
 begin
   -- ------------------------------------------------------------------ datos
@@ -266,6 +267,62 @@ begin
   perform fin_private.cotejar(a, d1, d2, true);
   perform pg_temp.eq('cotejo repara', (pg_temp.d(a, d2)).tickets, 5);
   perform pg_temp.eq('comparar tras reparar', (select count(*) from fin_private.comparar_referencia(a, d1, d2)), 0::bigint);
+
+  -- Cotejo periódico: ventana operativa, cadencia propia y reparación atómica.
+  hoy := private.business_date(a, clock_timestamp());
+  -- Comercio real sin proyección inicializada: no debe crear contribuciones.
+  insert into public.comercios(id, nombre, timezone, business_day_cutoff)
+    values ('c1000000-0000-4000-8000-000000000001', 'FIN fixture sin historia', 'America/Argentina/Buenos_Aires', '00:00');
+  perform pg_temp.eq('sin historia no inicia', fin_private.cotejo_periodico('c1000000-0000-4000-8000-000000000001')->>'estado', 'sin_cobertura');
+  perform pg_temp.eq('sin historia no marca', (select count(*) from fin_private.estado_cotejo where comercio_id = 'c1000000-0000-4000-8000-000000000001'), 0::bigint);
+  perform pg_temp.eq('cotejo privado authenticated', has_function_privilege('authenticated', 'fin_private.cotejo_periodico(uuid,integer)', 'EXECUTE'), false);
+  perform pg_temp.eq('cotejo privado anon', has_function_privilege('anon', 'fin_private.cotejo_periodico(uuid,integer)', 'EXECUTE'), false);
+  perform pg_temp.eq('estado de cotejo privado', has_table_privilege('authenticated', 'fin_private.estado_cotejo', 'SELECT'), false);
+  begin
+    perform fin_private.cotejo_periodico(a, 93);
+    raise exception 'TEST_FAIL cotejo aceptó una ventana excesiva';
+  exception when others then
+    if sqlerrm <> 'FIN_VENTANA_INVALIDA' then raise; end if;
+  end;
+
+  -- Sembrar agregados huérfanos de A y B, dentro y fuera de la ventana. Ninguna fuente cambia.
+  insert into fin_private.diario
+    select (fin_private.diario_calc(c.comercio, c.dia)).*
+    from (values (a, hoy - 2), (a, hoy - 1), (a, hoy), (b, hoy)) c(comercio, dia);
+  select historia_desde into historia_antes from fin_private.estado where comercio_id = a;
+  update fin_private.estado set historia_desde = hoy - 1 where comercio_id = a;
+  create function pg_temp.falla_cotejo() returns trigger language plpgsql as $f$
+  begin
+    -- La primera fila se repara y el segundo DELETE falla.
+    if old.dia = private.business_date(old.comercio_id, clock_timestamp()) then
+      raise exception 'FALLA_COTEJO_SIMULADA';
+    end if;
+    return old;
+  end $f$;
+  create trigger fin_falla_cotejo before delete on fin_private.diario for each row execute function pg_temp.falla_cotejo();
+  h1 := pg_temp.huella(a);
+  begin
+    perform fin_private.cotejo_periodico(a, 3);
+    raise exception 'TEST_FAIL cotejo no falló';
+  exception when others then
+    if sqlerrm <> 'FALLA_COTEJO_SIMULADA' then raise; end if;
+  end;
+  perform pg_temp.eq('fallo conserva ambos días', pg_temp.huella(a), h1);
+  perform pg_temp.eq('fallo no marca éxito', (select ultimo_cotejo_at from fin_private.estado_cotejo where comercio_id = a), null::timestamptz);
+  drop trigger fin_falla_cotejo on fin_private.diario;
+  r := fin_private.cotejo_periodico(a, 3);
+  perform pg_temp.eq('acotar al inicio de la historia', r->>'desde', (hoy - 1)::text);
+  perform pg_temp.eq('día operativo actual', r->>'hasta', hoy::text);
+  perform pg_temp.eq('reparar los dos agregados', r->'dias_con_diferencia', to_jsonb(array[hoy - 1, hoy]));
+  perform pg_temp.eq('excluir día anterior a historia', (select count(*) from fin_private.diario where comercio_id = a and dia = hoy - 2), 1::bigint);
+  perform pg_temp.eq('aislar comercio B', (select count(*) from fin_private.diario where comercio_id = b and dia = hoy), 1::bigint);
+  marca_cotejo := (r->>'ultimo_cotejo_at')::timestamptz;
+  perform pg_temp.eq('segunda llamada omite trabajo', fin_private.cotejo_periodico(a, 3)->>'estado', 'vigente');
+  perform pg_temp.eq('omitir conserva marca', (select ultimo_cotejo_at from fin_private.estado_cotejo where comercio_id = a), marca_cotejo);
+  update fin_private.estado_cotejo set ultimo_cotejo_at = clock_timestamp() - interval '1 hour' where comercio_id = a;
+  perform pg_temp.eq('nuevo intervalo sin diferencias', fin_private.cotejo_periodico(a, 3)->'dias_con_diferencia', '[]'::jsonb);
+  delete from fin_private.diario where (comercio_id, dia) in ((a, hoy - 2), (b, hoy));
+  update fin_private.estado set historia_desde = historia_antes where comercio_id = a;
 
   -- ------------------------------------------------- caída a mitad de lote
   insert into public.ventas(id, comercio_id, legacy_id, caja_sesion_id, session_segment_id, device_id, ticket_seq, ticket_ref,
