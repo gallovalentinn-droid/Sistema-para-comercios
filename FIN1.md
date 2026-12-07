@@ -1,17 +1,18 @@
 # FIN1 — Proyección del resumen financiero (etapa 1, modo comparación)
 
 Fecha: 03/12/2026. Rama `claude/fintech-proyeccion`. **No aplicado a producción, no publicado, sin cambios en la beta.**
-Ningún número se muestra al comercio: las RPC existen solo en la base sintética de Docker.
+Ningún número se muestra al comercio.
 
 ## Qué es
 
-- `FIN1-RESUMEN-PROYECCION.sql`: esquema `fin_private` con:
+- `FIN1-RESUMEN-PROYECCION.sql` es el **paquete de comparación**: esquema `fin_private` sin ninguna RPC pública, con:
   - contribuciones por día con clave `(comercio, fuente, id_origen, componente)`;
   - un agregado diario;
   - cursores keyset por fuente;
   - un cotejo acotado;
-  - una referencia independiente para el modo comparación.
-- Dos RPC exclusivas del dueño: `fin_resumen_v1` (máximo 92 días) y `fin_detalle_v1` (paginado).
+  - una referencia independiente para el modo comparación;
+  - pulsos programados.
+- `FIN1-RPC-RESUMEN.sql` (etapa 2, no se instala en comparación): dos RPC exclusivas del dueño, `fin_resumen_v1` (máximo 92 días) y `fin_detalle_v1` (paginado). La fixture `supabase/tests/fin/resumen.sql` carga ambos archivos para probar el acceso.
 - No agrega triggers a las tablas de la caja. El cálculo corre por lotes (`procesar_lote`) y nunca está en el camino de una venta.
 - Los importes son `numeric` exacto al centavo. Las cantidades quedan en decimal (venta por peso).
 - El diccionario de métricas `fin-dic-v1` es el de la etapa 0, en `entregables/fintech-etapa0-2026-12-03/`.
@@ -37,6 +38,92 @@ Controles causales del cotejo periódico, 07/12: 5 mutaciones y las 5 hacen fall
 El caso "sin historia" usa un comercio real sin proyección, no un UUID inexistente. Con un UUID inexistente la mutación solo se detectaba por accidente.
 
 Verificación local del 07/12/2026. **757/757 pruebas Node**, sin omisiones, con `FIN_SQL_TEST`, `MP_SQL_TEST` y `PESO_SQL_TEST`. El verificador del manifiesto detectó un hash preexistente distinto en `supabase/migrations/20261124134951_presentaciones_mismo_peso.sql`. El archivo coincide byte por byte con `HEAD`. Sin instalación persistente del candidato ni verificación pública en esta etapa.
+
+## Disparador pg_cron en laboratorio — 07/12/2026 (sección 1 del plan del disparador)
+
+Plan: `docs/superpowers/plans/2026-12-07-fin1-disparador-produccion.md`. Todo en Docker: sin producción, sin push.
+
+**Integración con `main`:** merge local de `origin/main` (merge `9ab341e`). No hubo conflictos. Los 9 commits de `main` no tocan SQL ni migraciones, así que el contrato de las fuentes no cambió. `tools/verificar-integridad.cjs` da "Integridad correcta: 50 archivos": `main` ya traía corregido el hash de la migración de presentaciones (`8778aad5…`).
+
+**Instalación en la base sintética:**
+- Se instaló el paquete de comparación en `fin_resumen_test_20261203` de forma persistente.
+- Se quitaron de esa base las RPC públicas que habían quedado del 03/12.
+- `pg_cron` 1.6.4 se activó en la base `postgres` del contenedor.
+
+**Piezas nuevas:**
+- **Autorización:** `fin_private.trabajo_comercio` admite **un único comercio**. La fila autoriza el comercio y funciona también como pausa interna (`habilitado`).
+- **`fin_private.pulso_lote(comercio, 500)`:** intenta el mismo bloqueo por comercio con `pg_try_advisory_xact_lock`. Devuelve uno de estos estados: `ocupado` (sin esperar), `no_autorizado`, `sin_cobertura` (sin historia cargada), `pendiente` o `al_dia`.
+- **`fin_private.pulso_cotejo(comercio, 30)`:** envuelve `cotejo_periodico` con la misma autorización.
+- **Bitácora:** cada pulso confirmado queda en `fin_private.pulsos`. Un pulso que falla o vence se revierte y no deja fila; su error queda en `cron.job_run_details`.
+- **`tools/fin/cron-candidato.sql`:** registra `fin1-piloto-lote` (`*/5 * * * *`) y `fin1-piloto-cotejo` (`2-59/5 * * * *`) desde `postgres` con `cron.schedule_in_database(..., 'fin_resumen_test_20261203')`.
+  - Cada comando fija `set statement_timeout = '240s'`. Comprobé que ese límite corta una tanda que sí consiguió el bloqueo.
+  - Volver a registrarlos actualiza los mismos dos trabajos y no los duplica.
+  - En Supabase el rol `postgres` no es superusuario, así que el trabajo queda a nombre del rol que lo registra. Pasar `'postgres'` como usuario explícito falla con `must be superuser`.
+- **`tools/fin/cron-laboratorio.cjs`:** `registrar <uuid> [--activo]`, `pausar`, `reanudar`, `estado`, `quitar`. Solo registra un comercio sintético ya inicializado.
+
+**Hallazgo sobre la pausa:**
+- Desactivar un trabajo con `cron.alter_job(active := false)` mientras corre hace que `cron.job_run_details` marque esa ejecución como `failed: job canceled`.
+- **Pero el proceso en la base sigue y confirma la tanda completa:** el pulso quedó `al_dia` después de la "cancelación".
+- El estado de pg_cron no sirve para saber si algo sigue en curso. `cron-laboratorio.cjs` lo mide en `pg_stat_activity` de la base sintética.
+- Las transacciones siguen siendo atómicas: una tanda termina entera o no deja nada.
+
+**Pruebas (verificado localmente):**
+- `supabase/tests/fin/cron.sql`, el paquete sin RPC públicas, comprueba:
+  - no hay funciones `fin_*` en `public`;
+  - ninguna función de `fin_private` es ejecutable, ni ninguna tabla legible, por `authenticated` o `anon`;
+  - todas las tablas tienen RLS;
+  - un dueño autenticado y `anon` son rechazados al leer `diario`, `pulsos` y `trabajo_comercio`, al ejecutar `pulso_lote`, `pulso_cotejo` y `procesar_lote`, y al llamar `fin_resumen_v1` y `fin_detalle_v1`;
+  - además: un solo comercio autorizado, tanda llena que sigue en el pulso siguiente, fallo sin progreso parcial y sin bitácora, pausa interna, cotejo programado y segundo comercio intacto.
+- `tests/fin-cron-sql.test.cjs`, con pg_cron real (cadencia de 2 y 3 segundos) y transacciones confirmadas:
+  - registrar dos veces deja dos trabajos inactivos en la base sintética;
+  - ambos trabajos corren en `fin_resumen_test_20261203` sin fallas;
+  - hueco real por orden de commit: la tanda lo salta y el cotejo programado lo repara al centavo ($1.500,15);
+  - con una carga histórica en curso, ambos pulsos devuelven `ocupado` en menos de 0,5 s;
+  - un `statement_timeout` de 1 s falla sin progreso parcial y el pulso siguiente recupera;
+  - pausa con una tanda en curso: no se inicia ninguna ejecución nueva, la que estaba en curso termina entera y la reanudación no duplica;
+  - un segundo comercio queda intacto.
+- **Controles causales de los pulsos.** Hicieron fallar la fixture estas 5 mutaciones:
+  - ignorar la autorización;
+  - ignorar `habilitado`;
+  - quitar la exigencia de historia;
+  - no informar `pendiente`;
+  - abrir permisos a `authenticated`.
+
+  La mutación de la restricción `unico` no se pudo probar así: la tabla ya existe y `create table if not exists` no la recrea.
+
+**Medición** (`tools/fin/medir-cron.cjs`; Docker local, orden de magnitud):
+
+Volumen: 5 comercios, 30 días con actividad que terminan hoy y 40.325 ventas. El piloto tiene 8.065 ventas, 1.344 recibos MP (129 en los últimos 3 días) y 235 ventas de hoy.
+
+| Medición | Resultado |
+|---|---|
+| `cargar_historia` 30 días | 1,85 s |
+| Pulso de lote sin cambios (ventana MP con recibos) | p50 195 ms |
+| Pulso de lote con 30 ventas nuevas | p50 181 ms, máx. 277 ms |
+| Atraso de 1.200 ventas, tandas de 500 por fuente | 3 pulsos: 224, 238 y 299 ms |
+| Pulso de cotejo, 30 días efectivos | 2,1–2,35 s |
+| Pulso de cotejo que repara un día alterado | 2,29 s; repara exactamente ese día |
+| Pulso de cotejo vigente (menos de una hora) | 2,8 ms |
+| Referencia independiente, 30 días | 0 diferencias; 0 duplicados |
+
+Latencia de registrar una venta (venta + pago, una transacción confirmada; 400 muestras por condición):
+
+| Condición | p50 | p95 | p99 |
+|---|---|---|---|
+| Pausado (antes) | 1,70 ms | 2,83 ms | 6,7 ms |
+| Activo, estrés: lote cada 2 s, cotejo de 30 días cada 3 s | 1,76 ms | **5,83 ms** | **75 ms** |
+| Pausado (después) | 1,59 ms | 2,43 ms | 3,3 ms |
+
+Lectura:
+- **Con estrés, la latencia de Caja se resiente.** La cadencia de estrés es unas 100 veces la propuesta, y el p95 se duplica mientras corre un cotejo de 30 días: compite por CPU en el contenedor local. Esto no cumple el objetivo del plan de "+10 % p95" con la cadencia de estrés.
+- **Con la cadencia propuesta, la exposición es chica.** Un lote de unos 0,2 s cada 5 minutos y un cotejo de unos 2,3 s por hora ocupan cerca del 0,1 % del tiempo. Esa condición no se midió en esta corrida: requiere una ventana larga.
+- **Antes de activar en el piloto, conviene acotar el costo del cotejo.** Opciones: una ventana menor por pulso, un cotejo repartido en tramos o ejecutarlo fuera del horario de venta.
+- **La ventana MP ya pesa.** Con recibos en los últimos 3 días, el lote sin cambios pasó de unos 90–115 ms a unos 195 ms. La marca del servidor en `mp_private.receipts` sigue pendiente.
+- **Durante la corrida con estrés**, 2 pulsos de lote dieron `ocupado` (1,6 ms) por coincidir con el cotejo. La única falla de pg_cron fue el `job canceled` de la pausa final.
+
+**Estado final del laboratorio:**
+- Los trabajos `fin1-piloto-lote` (`*/5 * * * *`) y `fin1-piloto-cotejo` (`2-59/5 * * * *`) quedan registrados en `postgres`, con base `fin_resumen_test_20261203` y **desactivados**.
+- Los datos de prueba se borraron, así que no queda ningún comercio autorizado. Para volver a usarlos: `node tools/fin/cron-laboratorio.cjs registrar <uuid-inicializado>`.
 
 ## Verificación
 
@@ -117,7 +204,8 @@ Lectura:
 `node --test --test-concurrency=1 tests/*.test.cjs` con `FIN_SQL_TEST`, `MP_SQL_TEST` y `PESO_SQL_TEST`:
 
 - 03/12: 756 pruebas, 0 fallas (las 3 de peso se corrieron aparte);
-- 07/12, con el cotejo periódico: 757/757, sin omisiones.
+- 07/12, con el cotejo periódico: 757/757, sin omisiones;
+- 07/12, después de integrar `main` y agregar el disparador pg_cron: **832/832**, sin omisiones. `tools/verificar-integridad.cjs` da "Integridad correcta: 50 archivos" y los dos trabajos quedan desactivados.
 
 ### Verificado en el entorno público
 
@@ -125,7 +213,11 @@ Nada: no corresponde en esta etapa.
 
 ## Pendiente antes de producción (cada paso con autorización)
 
-1. Medir en el piloto la ventana y frecuencia necesarias y elegir el disparador de producción para lotes y cotejo. El disparador local solo apunta a la base sintética.
+1. Disparador elegido para ensayar: pg_cron directo, con la sección 1 del plan hecha en Docker. Falta lo siguiente:
+   - acotar el costo del cotejo de 30 días, que tarda unos 2,3 s y bajo estrés duplica el p95 de Caja;
+   - el preflight de producción en solo lectura (sección 2).
+
+   `cron-candidato.sql` sigue fijo en la base sintética.
 2. Resolver la marca de `mp_private.receipts`.
 3. Validar con el dueño la clasificación de egresos y la lista de motivos libres.
 4. Crear los índices con `CONCURRENTLY` y medir sobre producción en solo lectura.

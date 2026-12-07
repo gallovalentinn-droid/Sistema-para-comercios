@@ -20,7 +20,9 @@ function psql(query){
 }
 const sql=async q=>(await psql(q)).out;
 const sinTransaccion=(texto,fin)=>texto.split(/\r?\n/).filter(l=>l!=='begin;'&&l!==fin).join('\n');
-const fin1=()=>sinTransaccion(fs.readFileSync(path.join(root,'FIN1-RESUMEN-PROYECCION.sql'),'utf8'),'commit;');
+// Núcleo (paquete de comparación) + RPC de etapa 2: la fixture también cubre el acceso por RPC.
+const fin1=()=>['FIN1-RESUMEN-PROYECCION.sql','FIN1-RPC-RESUMEN.sql']
+  .map(f=>sinTransaccion(fs.readFileSync(path.join(root,f),'utf8'),'commit;')).join('\n');
 const fixture=()=>sinTransaccion(fs.readFileSync(path.join(root,'supabase/tests/fin/resumen.sql'),'utf8'),'rollback;');
 const enRollback=cuerpo=>'begin;\n'+cuerpo+'\nrollback;\n';
 const esperar=ms=>new Promise(r=>setTimeout(r,ms));
