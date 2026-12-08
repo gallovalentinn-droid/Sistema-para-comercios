@@ -22,6 +22,7 @@ function contexto(extra = {}) {
     console: {warn() {}, log() {}}, setTimeout, clearTimeout, Promise, JSON, Math, Number, String, Object, Set, Map, Array, Date, Error,
     localStorage: almacen(),
     numFactura: v => (typeof v === 'number' ? v : Number(String(v || '').replace(',', '.')) || 0),
+    num: v => Number(String(v).replace(',', '.')),
     detectarBulto: () => 1,
     ...extra,
   });
@@ -129,12 +130,13 @@ test('REV70 la descripción expandida solo confirma lo que el texto impreso ya p
   const idx = ctx.rev70Indice(catalogo);
   // «x 750» es una medida sin unidad, no un pack de 750.
   assert.equal(ctx.rev70Emparejar('FERNET BRANCA X 750', idx).producto.nombre, 'Fernet Branca 750ml');
-  // El texto impreso duda entre los dos Speed (falta el tamaño) y la descripción lo resuelve.
+  // Si falta el tamaño, la descripción expandida no lo prueba: queda para confirmar.
   const speed = ctx.rev70Emparejar('SPEED UNLIM LATA', idx, {descripcion: 'Lata Speed Unlimited 473 ml'});
   assert.equal(speed.estado, 'dudoso', 'UNLIMITED no está en el catálogo: igual se pregunta');
   const conf = ctx.rev70Emparejar('SPEED LATA', idx, {descripcion: 'Lata Speed 473 ml'});
-  assert.equal(conf.estado, 'seguro');
-  assert.equal(conf.producto.nombre, 'Lata Speed 473ml');
+  assert.equal(conf.estado, 'dudoso');
+  assert.equal(conf.producto, null);
+  assert.equal(ctx.rev70Emparejar('SPEED LATA 473ML', idx, {descripcion:'Lata Speed 473 ml'}).producto.nombre, 'Lata Speed 473ml');
   // Si la descripción apunta a algo que el texto impreso no sugería, no se acepta sola.
   const raro = ctx.rev70Emparejar('SALSA LISTA ARCOR 340G', idx, {descripcion: 'Fernet Branca 750 ml'});
   assert.notEqual(raro.estado, 'seguro');
@@ -203,7 +205,7 @@ test('REV70 las filas de la revisión usan primero la memoria y no preselecciona
   // Recordar la revisión: solo filas con producto y cantidad; los nuevos con el id creado.
   const mem2 = ctx.rev70MemoriaVacia();
   filas[2].prodId = filas[2].candidatos[0].id;
-  filas[3].prodId = '__nuevo__'; filas[3].refCreado = 'nuevo-1';
+  filas[3].prodId = '__nuevo__'; filas[3].refCreado = 'nuevo-1'; filas[3].unidadNueva = 'unidad'; filas[3].precioVentaNuevo = '900';
   filas.push({original: 'SIN CANTIDAD', prodId: 'p1', cantidad: 0, porBulto: 1});
   ctx.rev70RecordarRevision(mem2, filas, 'Limón', r => (r.prodId === '__nuevo__' ? r.refCreado || '' : r.prodId));
   const refs = Object.values(mem2.filas).map(f => f.ref).sort();
@@ -254,14 +256,16 @@ test('REV70 sincroniza la memoria: sube lo pendiente, trae la nube y sigue sin c
   assert.deepEqual(JSON.parse(JSON.stringify(roto.rev70LeerMemoria('c'))), {filas: {}});
 });
 
-test('REV70 la lectura con IA consulta la memoria antes de abrir la revisión y la guarda al cargar', () => {
+test('REV70 la lectura consulta la memoria al abrir y la guarda después de confirmar la compra', () => {
   const lector = section('async function rev84RevisarRespuesta(ov){', 'let revisionFactura=[];');
   assert.match(lector, /const memoria=await rev70SincronizarMemoria\(f3Estado\.comercioId\);\n\s*abrirRevisionFactura\(data,\{memoria\}\);/);
   const revision = section('function abrirRevisionFactura(', 'function rev70EstadoFila(');
   assert.match(revision, /revisionFactura=rev70PrepararFilas\(parsed,db\.productos,memoria\|\|rev70LeerMemoria\(comercioRev\)\)/);
-  assert.match(revision, /pid=nuevo\.id; r\.refCreado=nuevo\.id; creados\+\+;/);
-  assert.match(revision, /rev70RecordarRevision\(mem,revisionFactura,parsed\.proveedor,/);
-  assert.match(revision, /rev70SincronizarMemoria\(comercioRev\)\.then\(mem=>/);
+  assert.match(revision, /pid=nuevo\.id; r\.refCreado=nuevo\.id;/);
+  assert.doesNotMatch(revision, /rev70GuardarMemoria|rev70RecordarRevision/);
+  const ingreso=section('function recordarCompraFactura(', 'function panelIngreso(');
+  assert.match(ingreso, /rev70RecordarRevision\(memoria,filas,rev96ProveedorMemoria\(contexto\.parsed\),/);
+  assert.match(ingreso, /await intento\.tarea[\s\S]*recordarCompraFactura\(intento\.contexto/);
   assert.doesNotMatch(revision, /coincidenciaProducto\(/, 'la revisión ya no usa el emparejador viejo');
 });
 
@@ -319,9 +323,80 @@ test('REV71 migración: tabla con RLS, sin acceso anónimo ni TRUNCATE', () => {
 test('identidad del paquete (REV77)', () => {
   const sw = fs.readFileSync(path.join(root, 'beta/sw.js'), 'utf8');
   const manifest = JSON.parse(fs.readFileSync(path.join(root, 'integrity-manifest.json'), 'utf8'));
-  assert.match(html, /packageRevision:111,/);
-  assert.match(sw, /micomercio-beta-6\.0\.0-f6-rc2-rev111/);
-  assert.equal(manifest.packageRevision, 111);
+  assert.match(html, /packageRevision:112,/);
+  assert.match(sw, /micomercio-beta-6\.0\.0-f6-rc2-rev112/);
+  assert.equal(manifest.packageRevision, 112);
   assert.ok(manifest.files['REV71-ALIAS-FACTURA.sql']);
   assert.equal(manifest.files['REV70-ALIAS-FACTURA.sql'], undefined);
+});
+
+test('tipo inicial redundante no impide una identidad completa con tamaño exacto',()=>{
+ const ctx=contexto();const ps=[{id:'a',nombre:'cofler aireado blanco 55g'},{id:'b',nombre:'Chocolate Cofler Air Blanco 27gr'}];
+ const result=ctx.rev70EmparejarTexto('CHOCO COFLER AIR BCO X 55 G',ctx.rev70Indice(ps),'');
+ assert.equal(result.producto?.id,'a');
+});
+test('tipo inicial no oculta un sabor diferente ni una medida distinta',()=>{
+ const ctx=contexto();
+ for(const nombre of ['cofler aireado negro 55g','cofler aireado blanco 27g']){
+  const result=ctx.rev70EmparejarTexto('CHOCO COFLER AIR BCO X 55 G',ctx.rev70Indice([{id:'a',nombre}]),'');assert.equal(result.producto,null);
+ }
+});
+
+test('dos bolsas de 660 gramos ingresan 1.32 kg conservando el importe y descuento',()=>{
+ const ctx=contexto({prod:()=>({unidad:'kg'})});const r={prodId:'kg',original:'CARAM.PALITOS SELVA X 660 G',cantidad:2,porBulto:1,costoU:8844.43,descuento:884.44,subtotal:16804.42,_rev84:true};
+ assert.equal(ctx.rev96ElegirPeso(r,'envase'),true);const c=ctx.rev84CostoFila(r);assert.equal(c.unidades,1.32);assert.equal(c.importeCentavos,1680442);assert.equal(c.costoUnitario,12730.6212);
+ assert.equal(ctx.rev96ElegirPeso(r,'kg'),true);assert.equal(ctx.rev84CostoFila(r).unidades,2);
+});
+test('una conversión a kilos no se aplica a productos por unidad ni a pesos contradictorios',()=>{
+ const ctx=contexto({prod:()=>({unidad:'unidad'})});const r={prodId:'p',original:'PALITOS X 660 G',cantidad:2};assert.equal(ctx.rev96ElegirPeso(r,'envase'),false);
+ const kg=contexto({prod:()=>({unidad:'kg'})});assert.equal(kg.rev96ElegirPeso({...r,original:'MEZCLA 660 G + 200 G'},'envase'),false);
+});
+
+test('identidad de golosinas separa códigos parentéticos posteriores a una presentación explícita',()=>{
+ const ctx=contexto();const idx=ctx.rev70Indice([{id:'p',nombre:'Regaliz Bull Dog Aceitado Frutilla 75 g'}]);
+ assert.equal(ctx.rev70EmparejarTexto('REGALIZ BULL DOG ACEITADO FRUTILLA X 75 G (79029)',idx,'').producto?.id,'p');
+ assert.ok(ctx.rev70Tokens('IBUPROFENO X 20 COMP (600)').numeros.includes(600));
+ assert.ok(ctx.rev70Tokens('REGALIZ BULL DOG (79029)').numeros.includes(79029));
+});
+
+test('peso del envase permite identificar un producto a granel sin inventar su stock',()=>{
+ const ctx=contexto();const ps=[{id:'kg',nombre:'Caramelos Palitos Selva',unidad:'kg'}];
+ assert.equal(ctx.rev70EmparejarTexto('CARAM.PALITOS SELVA X 660 G',ctx.rev70Indice(ps),'').producto?.id,'kg');
+ const unidad=ctx.rev70EmparejarTexto('CARAM.PALITOS SELVA X 660 G',ctx.rev70Indice([{...ps[0],unidad:'unidad'}]),'');assert.equal(unidad.producto,null);
+ const conflict=ctx.rev70EmparejarTexto('CARAM.PALITOS SELVA X 660 G',ctx.rev70Indice([{...ps[0],nombre:'Caramelos Palitos Selva 800g'}]),'');assert.equal(conflict.producto,null);
+});
+
+test('el pack de compra no contradice el peso de una unidad del catálogo',()=>{
+ const ctx=contexto();const p={id:'p',nombre:'Alfajor Fantoche Triple Blanco 85 g',unidad:'unidad'};
+ assert.equal(ctx.rev70EmparejarTexto('ALF.FANTOCHE TRIPLE BCO X 12 UNI (002)',ctx.rev70Indice([p]),'').producto?.id,'p');
+ assert.equal(ctx.rev70EmparejarTexto('ALF.FANTOCHE TRIPLE BCO X 75 G',ctx.rev70Indice([p]),'').producto,null);
+});
+test('unidades explícitas del pack se aplican a un producto individual con peso definido',()=>{
+ const ctx=contexto();const p={id:'p',nombre:'Chocolate Cadbury Yogurt Frutilla 29gr',unidad:'unidad'};
+ const r={_rev84:true,prodId:'p',cantidad:1,original:'CHOCO CADBURY YOG/FRUT 12 UNI X 29 G',packDetectado:12,porBultoIa:12};
+ ctx.rev86AplicarStockAutomatico(r,p);assert.equal(r.porBulto,12);assert.equal(r.stockAutomatico,true);
+});
+
+test('un pack de otro producto no bloquea un nombre completo coincidente',()=>{
+ const ctx=contexto();const ps=[{id:'vimar',nombre:'Alfajor Vimar Escolar Surtido'},{id:'otro',nombre:'Alfajor Escolar x60'}];
+ assert.equal(ctx.rev70EmparejarTexto('ALF.VIMAR ESCOLAR SURTIDO X 60 UNI',ctx.rev70Indice(ps),'').producto?.id,'vimar');
+});
+
+test('peso elegido se recuerda por comercio, proveedor, código y producto, validando el envase',()=>{
+ const ctx=contexto({f3Estado:{comercioId:'c'},prod:()=>({id:'p',unidad:'kg'})});
+ const r={prodId:'p',proveedorClave:'honre',codigo:'009377',original:'PALITOS SELVA X 660 G',cantidad:2};
+ ctx.rev96ElegirPeso(r,'envase');const nuevo={...r};delete nuevo.medidaPeso;
+ assert.equal(ctx.rev96RestaurarPeso(nuevo),false,'Elegir la conversión todavía no la guarda');
+ ctx.rev96GuardarPesoCompra([r]);
+ assert.equal(ctx.rev96RestaurarPeso(nuevo),true);assert.equal(nuevo.medidaPeso.pesoEnvase,.66);
+ assert.equal(ctx.rev96RestaurarPeso({...nuevo,medidaPeso:null,original:'PALITOS SELVA X 800 G'}),false);
+ assert.equal(ctx.rev96RestaurarPeso({...nuevo,medidaPeso:null,proveedorClave:'otro'}),false);
+});
+
+test('cantidad ya expresada en kg no vuelve a multiplicarse por el pack',()=>{
+ const ctx=contexto({prod:()=>({id:'p',unidad:'kg'})});const r={prodId:'p',original:'PRODUCTO X 500 G',cantidad:2,porBulto:12,packDetectado:12,costoU:100,_rev84:true};
+ ctx.rev96ElegirPeso(r,'kg');assert.equal(ctx.rev84CostoFila(r).unidades,2);
+ assert.equal(ctx.rev84CostoFila(r).costoUnitario,100);
+ assert.equal(ctx.rev84EstadoRevision(r).stock,false);
+ ctx.rev96ElegirPeso(r,'envase');assert.equal(ctx.rev84CostoFila(r).unidades,1);
 });

@@ -42,7 +42,7 @@ test('REV82 invalid invoice row identifies its field and row without product dat
  assert.doesNotMatch(JSON.stringify([r.data,r.logs]),/Privado/);
 });
 test('REV82 valid invoices preserve success and strict validation',async()=>{
- const r=await run({status:200,body:output()});assert.equal(r.status,200);assert.deepEqual(r.data.items[0],{...invoice.items[0],codigo:'',descripcion:'',descuentoFila:0,descuentoGlobalAsignado:0,impuestoFila:0,subtotal:null,packDetectado:null,revisionImporte:{status:'missing',expected:100,difference:null,tolerance:.02}});assert.equal(r.calls,1);
+ const r=await run({status:200,body:output()});assert.equal(r.status,200);assert.deepEqual(r.data.items[0],{...invoice.items[0],codigo:'',codigoDudoso:true,codigoOrigen:'pendiente',descripcion:'',descuentoFila:0,descuentoGlobalAsignado:0,impuestoFila:0,subtotal:null,packDetectado:null,revisionImporte:{status:'missing',expected:100,difference:null,tolerance:.02}});assert.equal(r.calls,1);
  const m=await modulo();assert.throws(()=>m.extractGeminiInvoice(output({...invoice,items:[{...invoice.items[0],unidadesPorBulto:0}]})),e=>e.message==='F6_GEMINI_OUTPUT_INVALID'&&e.diagnostic?.field==='unidadesPorBulto');
  assert.equal(m.safeGeminiErrorMessage(new Error('PRIVATE')), 'UNKNOWN');
 });

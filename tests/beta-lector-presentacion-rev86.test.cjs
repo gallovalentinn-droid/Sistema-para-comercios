@@ -13,7 +13,7 @@ test('REV86 mismo pack en catálogo: dos packs conservan dos productos',()=>{
 test('REV86 IA sin evidencia, catálogo incierto y contradicciones requieren elegir',()=>{
  const c=context();for(const [extra,p] of [
   [{original:'Cerveza'}, {id:'p',nombre:'Botella Cerveza',unidad:'unidad'}],
-  [{},{id:'p',nombre:'Producto',unidad:'unidad'}],
+  [{},{id:'p',nombre:'Producto'}],
   [{porBultoIa:6},{id:'p',nombre:'Botella Cerveza',unidad:'unidad'}],
   [{packAmbiguo:true},{id:'p',nombre:'Botella Cerveza',unidad:'unidad'}],
   [{},{id:'p',nombre:'Cerveza Pack x6',unidad:'unidad'}],

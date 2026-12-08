@@ -123,10 +123,10 @@ const gem=d=>({status:'completed',steps:[{type:'model_output',content:[{type:'te
       // R1 · ajuste con pack indicado solo en la columna: al reclasificarlo hay que decidir cómo entra el stock.
       await p.evaluate(()=>{db.productos.push({id:'alf',nombre:'Alfajor individual',unidad:'unidad',costo:0,stock:0});});
       const pack=leer(doc([fila('ALFAJOR TRIPLE',-2,600,{unidadesPorBulto:6})],1200));
-      assert.deepEqual([pack.items[0].ajuste,pack.items[0].unidadesPorBulto],[true,6]);
+      assert.deepEqual([pack.items[0].ajuste,pack.items[0].unidadesPorBulto,pack.items[0].bultoLeido,pack.items[0].packAmbiguo],[true,1,6,true]);
       await abrir(pack);
       await p.click('[data-rev-ajuste-producto="0"]');await p.selectOption('[data-rev-prod="0"]','alf');
-      assert.deepEqual(await p.evaluate(()=>({ia:revisionFactura[0].porBultoIa,pack:revisionFactura[0].packDetectado})),{ia:6,pack:6});
+      assert.deepEqual(await p.evaluate(()=>({ia:revisionFactura[0].porBultoIa,pack:revisionFactura[0].packDetectado})),{ia:1,pack:6});
       assert.equal(await cargar().isEnabled(),false,'no se asume ni 2 ni 12 unidades');
       assert.match(await p.locator('[data-label="Se carga"]').innerText(),/^Por confirmar/);
       await p.click('[data-rev-stock="0:6"]');

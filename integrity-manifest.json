@@ -1,14 +1,14 @@
 {
   "version": "6.0.0-f6-rc2",
-  "packageRevision": 111,
+  "packageRevision": 112,
   "algorithm": "sha256",
-  "generatedAt": "2026-12-07-estabilidad-rev111",
+  "generatedAt": "2026-12-08-rev112-lector-r54",
   "files": {
     "index.html": "c4bb7779a0f21e2e440ace0d437dd43e2a740c88fa7d57928bad07cbbc41b05a",
     "REV31-MIGRACION.sql": "1669ff5bace77535c9b3f0e1e902a5d5138ce9f8ccd03f87414e257c270af8b5",
-    "beta/index.html": "79c06abc63f728dd1e34744b775c2c0a5034b0adf916f94dc57baa8418f38c65",
+    "beta/index.html": "089070d5f994546b0f81db8433b1da9a538b021496542a326a916f43540eb5cb",
     "REV52-CAJA-TRASPASO.sql": "5d5e1edb0817c51b75c4c5759cf11fb039fbfe2caeaf12bc3b1898442470f9c1",
-    "beta/sw.js": "308e71168bbd3d85013d831b4b5188e088ae8e3e464698154e09c477ed20ab5a",
+    "beta/sw.js": "fe00937a3884be257cdfe40794a8ce4c63a76e3f92712c2002d356ae9c37f424",
     "beta/vendor/supabase-js-2.112.3.min.js": "cf529fe8980cbe6f2dd3e3930ecf96352ed3d3d71233b6760e4f927f89b94b9f",
     "beta/vendor/xlsx-0.18.5.full.min.js": "c9506197caf809a075b6dee1da0d36fb19da7158ffe8a88e7b0c96c5d8623c99",
     "beta/vendor/LICENSE-xlsx-0.18.5.txt": "4d2a38ac35cda06a555c84074a819d413339cd3691b822cae50f8f322fe01f64",
@@ -27,14 +27,14 @@
     "REV69-TURNOS-INTERRUMPIDOS.sql": "d6e8214fe4ac34df33ab143e2fd966ac5158b491a52f4dd88996b724525a4706",
     "REV71-ALIAS-FACTURA.sql": "91068789a4dc38600bc3aee31b8202adfc30a0d4114b1b5c5e06386e902041cf",
     "supabase/functions/leer-factura/index.ts": "1c19bd51d7a6833d4ff6edef96059434d4dab98d2cdc12ec1e2237002c06d551",
-    "supabase/functions/_shared/f6-invoice-reader.mjs": "a6af7516dd9b953ef5d096c38640fed8dc45b76b3fb2db301231802a1f76feff",
+    "supabase/functions/_shared/f6-invoice-reader.mjs": "e6ab7040a2a1d8bdbbc82d8b2992367fb8b6bb77e129093803a8425e634557eb",
     "supabase/functions/_shared/f5-auth-core.mjs": "1b9bac90205dab22c89e01d9c0e1a5e94151fdd1804b0d91f69c108abd6b4e99",
     "REV83-LECTOR-DOBLE.sql": "5926cb60a7065a8c671302ba3bbd1a5fe737d6d25d81c7c01aa4c0687173e4ec",
-    "supabase/functions/_shared/f6-openai-invoice-reader.mjs": "53e27ca783c8807f5130a0967ee2d8f9d88cd6463824954c37dd9b9f7a2d8d33",
-    "supabase/functions/_shared/f6-invoice-providers.mjs": "2bbdf74278fb61c0553aea50354cf623e474034a9da920d9456e28fa6a309b22",
+    "supabase/functions/_shared/f6-openai-invoice-reader.mjs": "4eb389ef0a7a140710f36bbbd74ad8ad3f0fd0bed484c7ad2b240b87c5d20552",
+    "supabase/functions/_shared/f6-invoice-providers.mjs": "6d24823a0e87008634e665e28083f88c9c258a64e64b088d4d2c3eb969a0d90c",
     "REV84-LECTOR-MEMORIA.sql": "44ca468e4ce851d0ba1559641d0d7da63d3ac19d1ba6b0d47caf8386f4804c4d",
     "REV84-LECTOR-CUPO.sql": "eb0f6bc52a5b3988ccd78c65b0b547efc9207c3ddec16e61bae76f1ec5bb7e2a",
-    "supabase/functions/_shared/f6-invoice-review.mjs": "c6bb73ff5600cce6c76290726d6fb787eb8bd208983e591d16600cd67887252e",
+    "supabase/functions/_shared/f6-invoice-review.mjs": "4e3200501c829a4d9656b83fe7ea422989f5162865484e79d60ef6f354e2d1f5",
     "tools/actualizar-integridad.cjs": "a8bb5b731adda5cca9021b5b2453163173d2fd553419a6f3027e1b3eb30b314c",
     "LEEME-REV84.md": "864e83b352e09d28e2dafea11b502b8e7ce976837e410f8436fe4a7993c310ca",
     "REV95-LECTOR-RESPALDO.sql": "5330d92fac2be4707d4492077f1987d88c3f83565fb6a228f7645543d1e93a70",
@@ -55,5 +55,5 @@
     "supabase/migrations/20261124134951_presentaciones_mismo_peso.sql": "8778aad5ec44cf3bce4b0c9efb9870bd97e3f7a43644a2989f7d49a6d6e2507a",
     "supabase/migrations/20261125032029_cobro_transferencia_configurable.sql": "31cd874fa33e95a61a6363863722fd52886bf9bb7c78d89b2e95caaaa89eb849"
   },
-  "packageEdition": "2026-12-07-estabilidad-rev111"
+  "packageEdition": "2026-12-08-rev112-lector-r54"
 }

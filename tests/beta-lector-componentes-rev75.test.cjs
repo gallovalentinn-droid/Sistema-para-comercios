@@ -77,7 +77,8 @@ test('R74-02: la descripción de la IA no saltea los datos que lo impreso no con
     noSolo(t, d, d);
   }
   // La descripción sigue sirviendo cuando aclara sin tapar datos.
-  elige('SPEED LATA', 'Lata Speed 473ml', 'Lata Speed 473 ml');
+  assert.equal(emp('SPEED LATA', 'Lata Speed 473 ml').estado,'dudoso', 'La expansión no prueba el tamaño omitido');
+  elige('SPEED LATA 473ML', 'Lata Speed 473ml', 'Lata Speed 473 ml');
   elige('FERNET BRANCA 750CC', 'Fernet Branca 750ml', 'Fernet Branca 750 ml');
   elige('FID.LUCH.COD 500GR X20', 'Fideos Luchetti Codito 500gr', 'Fideos Luchetti Codito 500gr');
   elige('GOMITAS SUELT', 'Gomitas Sueltas', 'Gomitas Sueltas');

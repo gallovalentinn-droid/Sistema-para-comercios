@@ -29,15 +29,16 @@ test('la revisión y la carga ofrecen volver un paso', () => {
   const revision = section('function abrirRevisionFactura(', 'function pintarRevision(');
   assert.match(revision, /id="volverFotoFac"/);
   assert.match(revision, /pasosFacturaIA\('revisar'\)/);
-  const ingreso = section('function panelIngreso(', 'async function leerFacturaFoto');
-  assert.match(ingreso, /id="volverRevFac"/);
-  assert.match(ingreso, /Tocá otra vez para confirmar/);
+  const resumen = section('function resumenIngresoFactura(', 'function paginaComprobanteCompra(');
+  assert.match(resumen, /id="volverRevFac"/);
+  assert.match(resumen, /onclick=volverARevisionFactura/);
+  assert.doesNotMatch(resumen, /<input|<select|<table/);
 });
 
 test('volver al paso anterior restaura una copia y no la memoria del paso', () => {
   const codigo = section('let facturaIA=null;', 'function abrirRevisionFactura(');
   const ctx = vm.createContext({remito:[], remitoHeader:{}, productosFacturaPendientes:[], JSON});
-  vm.runInContext(`${codigo}; this.api={copiaFactura,restaurarFactura,huellaFactura,pasosFacturaIA,get remito(){return remito;}};`, ctx);
+  vm.runInContext(`${codigo}; this.api={copiaFactura,restaurarFactura,pasosFacturaIA,get remito(){return remito;}};`, ctx);
   vm.runInContext(`remito=[{prodId:'a',cant:1}];remitoHeader={proveedor:'X'};`, ctx);
   const copia = ctx.api.copiaFactura();
   vm.runInContext(`remito.push({prodId:'b',cant:2});`, ctx);
@@ -45,5 +46,5 @@ test('volver al paso anterior restaura una copia y no la memoria del paso', () =
   vm.runInContext(`remito.push({prodId:'c',cant:3});`, ctx);
   assert.equal(copia.remito.length, 1, 'la copia guardada no debe cambiar al editar después de volver');
   assert.equal(ctx.api.remito.length, 2);
-  assert.match(ctx.api.pasosFacturaIA('cargar'), /class="active" aria-current="step">3 · Confirmar carga/);
+  assert.match(ctx.api.pasosFacturaIA('cargar'), /class="active" aria-current="step">3 · Resumen/);
 });

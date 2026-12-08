@@ -1,4 +1,5 @@
-import {checkInvoiceRow,invoicePackEvidence,INVOICE_REVIEW_RULES} from './f6-invoice-review.mjs';
+import {markGrossInvoiceSubtotals,checkInvoiceRow,confirmInvoicePackColumn,invoiceFooterDiscount,invoicePackEvidence,INVOICE_REVIEW_RULES} from './f6-invoice-review.mjs';
+import {interpretarCifra,normalizarCifrasFilas,normalizarTotal,evaluarCuitProveedor} from './f6-invoice-numbers.mjs';
 export const F6_INVOICE_MAX_BYTES = 8 * 1024 * 1024;
 export const F6_INVOICE_MODEL = 'gemini-3.5-flash-lite';
 export const F6_INVOICE_PROVIDER_TIMEOUT_MS = 90_000;
@@ -45,7 +46,7 @@ Para cada fila de producto:
 - descripcion: la misma descripción escrita completa y legible (marca, producto, variedad y presentación, por ejemplo "Lata Speed Unlimited 473 ml"). Expandí solo abreviaturas evidentes; si no estás seguro, repetí la descripción impresa;
 - cantidad: cantidad facturada de cajas, packs o unidades, tal como está impresa (si dice 0, devolvé 0);
 - unidadesPorBulto: unidades sueltas por caja o pack; usá 1 si se compra suelto o el dato no figura;
-- precioUnit: precio de cada caja, pack o unidad de la columna cantidad, antes del descuento, no el subtotal de la fila;
+- precioUnit: precio de cada caja, pack o unidad de la columna cantidad, no el subtotal de la fila. Si hay Unit. Neto explícito usá ese precio final y no vuelvas a descontar la tasa ya incluida; si no lo hay, usá el precio antes del descuento;
 - descuento: importe monetario total bonificado específicamente en esa fila, o 0;
 - descuentoGlobal: descuento general aplicado fuera de las filas (por pago, promoción o total de la factura), o 0. No lo repitas en descuento de cada fila.
 - saldoAnterior: deuda o saldo anterior que el total incluye y que no es mercadería de esta compra (por ejemplo una fila «DEUDA» o «SALDO ANTERIOR»), o 0.
@@ -150,12 +151,37 @@ function invalidOutput(field, reason, row) {
   return error;
 }
 
+// REV96: cifras copiadas tal cual están impresas y CUIT de emisor y comprador por separado.
+export function addPrintedEvidence(schema) {
+  const row = schema.properties.items.items;
+  row.properties.codigoArticuloTexto = {type:'string',description:'Copia de la columna Codigo, Art. o Codigo de articulo del emisor; conserva ceros. Si tambien existe Cod. Prov., NO uses esa columna aqui. Vacio si esta columna no existe o no se lee.'};
+  row.properties.codigoProveedorTexto = {type:'string',description:'Copia separada de la columna Cod. Prov. o Codigo proveedor, si existe. Nunca reemplazarla por la columna Codigo; vacio si no existe o no se lee.'};
+  row.required.push('codigoArticuloTexto','codigoProveedorTexto');
+  row.properties.cantidadTexto = {type:'string'};
+  row.properties.precioUnitTexto = {type:'string'};
+  row.properties.subtotalTexto = {type:['string','null']};
+  row.properties.unidadCantidadTexto = {type:'string',description:'Unidad impresa junto a la cantidad, por ejemplo UN, BTO o CAJA. Vacío si no figura.'};
+  row.properties.unidadesPorBultoTexto = {type:'string',description:'Celda impresa de la columna UxB o equivalente; vacío si no figura. No copiar la descripción.'};
+  row.required.push('cantidadTexto','precioUnitTexto','subtotalTexto','unidadCantidadTexto','unidadesPorBultoTexto');
+  schema.properties.totalTexto = {type:'string'};
+  schema.properties.cuitProveedor = {type:'string'};
+  schema.properties.cuitCliente = {type:'string'};
+  schema.properties.encabezadoPrecioNetoTexto = {type:'string',description:'Encabezado exacto de la columna de precio unitario neto; vacío si no figura.'};
+  schema.properties.encabezadoDescuentosPieTexto = {type:'string',description:'Título exacto del recuadro de descuentos del pie; vacío si no figura.'};
+  schema.properties.descuentoPieTexto = {type:'string',description:'Importe monetario exacto del recuadro de descuentos del pie, incluso si ya está incluido en las filas; vacío si no figura.'};
+  schema.properties.descuentoAdicionalTexto = {type:'string',description:'Importe visible de una rebaja adicional independiente del resumen de descuentos ya incluidos; vacío si no se imprime por separado.'};
+  schema.properties.paginaTexto = {type:'string',description:'Marcador literal de la página, hoja o folio de impresión actual, como Hoja:4 o 2/2. Vacío si no figura.'};
+  schema.required.push('totalTexto','cuitProveedor','cuitCliente','encabezadoPrecioNetoTexto','encabezadoDescuentosPieTexto','descuentoPieTexto','descuentoAdicionalTexto','paginaTexto');
+  return schema;
+}
+
 export function buildGeminiInvoiceRequest({ imageBase64, mediaType, imageParts=[], reviewMode=false, model = F6_INVOICE_MODEL }) {
   const schema=structuredClone(INVOICE_SCHEMA);
   if(reviewMode){
     schema.properties.items.items.properties.subtotal={type:['number','null']};
     schema.properties.items.items.properties.impuestoFila={type:'number'};
     schema.properties.items.items.required.push('subtotal','impuestoFila');
+    addPrintedEvidence(schema);
   }
   return {
     model,
@@ -219,7 +245,33 @@ function modelOutputText(response) {
   throw new Error('F6_GEMINI_OUTPUT_MISSING');
 }
 
-export function extractGeminiInvoice(response,{reviewMode=false}={}) {
+function invoiceCodeEvidence(item) {
+  const has=k=>Object.prototype.hasOwnProperty.call(item,k);
+  if(!has('codigoArticuloTexto')&&!has('codigoProveedorTexto'))return null; // Respuestas antiguas conservan compatibilidad.
+  const valid=v=>typeof v==='string'&&(!v.trim()||optionalCode(v)===v.trim());
+  if(!valid(item.codigoArticuloTexto)||!valid(item.codigoProveedorTexto))return {codigo:'',codigoDudoso:true,codigoOrigen:'pendiente'};
+  const articulo=item.codigoArticuloTexto.trim(),proveedor=item.codigoProveedorTexto.trim();
+  if(!articulo&&proveedor.length>35)return {codigo:'',codigoDudoso:true,codigoOrigen:'pendiente'};
+  return {codigo:articulo||(proveedor?'prov:'+proveedor:''),codigoArticulo:articulo,codigoProveedor:proveedor,codigoOrigen:articulo?'articulo':proveedor?'proveedor':'ausente'};
+}
+
+function importesPieImpresos(text) {
+  const clean=typeof text==='string'?text.trim().replace(/^([-−–])\s*\$\s*/u,'$1'):null;
+  const value=interpretarCifra(clean);
+  return [...new Set([value.coma,value.punto].filter(n=>Number.isFinite(n)&&Math.abs(n)<=1e12).map(Math.abs))];
+}
+
+function paginaFactura(text) {
+  if(typeof text!=='string'||text.length>40)return {};
+  const clean=text.normalize('NFD').replace(/\p{M}/gu,'').trim();
+  const match=/^(?:(?:hoja|pagina|pag\.?|folio|lst\.?)\s*(?:n(?:[º°o.]|ro\.?)\s*)?:?\s*)?(\d{1,3})(?:\s*(?:\/|de)\s*(\d{1,3}))?$/i.exec(clean);
+  if(!match)return {};
+  const pagina=Number(match[1]),paginas=match[2]===undefined?null:Number(match[2]);
+  if(pagina<1||paginas!==null&&paginas<pagina)return {};
+  return {pagina,...(paginas===null?{}:{paginas}),...(pagina>1||paginas>1?{comprobanteParcial:true}:{})};
+}
+
+export function extractGeminiInvoice(response,{reviewMode=false,requireCodeEvidence=false}={}) {
   let parsed;
   try {
     parsed = JSON.parse(modelOutputText(response));
@@ -230,9 +282,12 @@ export function extractGeminiInvoice(response,{reviewMode=false}={}) {
   if (!isRecord(parsed) || !Array.isArray(parsed.items) || parsed.items.length > 200) {
     throw invalidOutput('items', Array.isArray(parsed?.items) ? 'TOO_MANY_ROWS' : 'EXPECTED_ROWS');
   }
-  const items = parsed.items.map((item, index) => {
+  // REV96: en revisión, las cifras impresas deciden el valor con evidencia del comprobante (f6-invoice-numbers.mjs).
+  const cifras = reviewMode ? normalizarCifrasFilas(parsed.items.map(item => isRecord(item) ? item : {})) : null;
+  const items = parsed.items.map((rawItem, index) => {
     try {
-    if (!isRecord(item)) throw invalidOutput('items', 'EXPECTED_ROW');
+    if (!isRecord(rawItem)) throw invalidOutput('items', 'EXPECTED_ROW');
+    const item = cifras ? {...rawItem,...cifras[index].valores} : rawItem;
     const producto = boundedText(item.producto, 200, 'producto');
     // En revisión, un dato atípico de UNA fila se marca para que lo resuelva una persona; no descarta la factura.
     if (!producto && !reviewMode) throw invalidOutput('producto', 'EMPTY_TEXT');
@@ -250,18 +305,35 @@ export function extractGeminiInvoice(response,{reviewMode=false}={}) {
       descuento: boundedNumber(item.descuento, 1_000_000_000_000, {field:'descuento'}),
     };
     if(reviewMode){
+      const codigoEvidencia=invoiceCodeEvidence(item)||(requireCodeEvidence?{codigo:'',codigoDudoso:true,codigoOrigen:'pendiente'}:null);
+      if(codigoEvidencia)Object.assign(result,codigoEvidencia);
       result.impuestoFila=boundedNumber(item.impuestoFila===undefined?0:item.impuestoFila,1e12,{field:'impuestoFila',...signed});
       result.subtotal=item.subtotal==null?null:boundedNumber(item.subtotal,1e12,{field:'subtotal',...signed});
       result.descuentoFila=result.descuento;
       result.descuentoGlobalAsignado=0;
-      const pack=invoicePackEvidence(result.producto);result.packDetectado=pack.count;
+      const columnPack=cifras[index].dudosa?null:confirmInvoicePackColumn(result,rawItem);
+      const pack=columnPack?{count:result.unidadesPorBulto,ambiguous:false}:invoicePackEvidence(result.producto);
+      result.packDetectado=pack.count;
+      if(columnPack)Object.assign(result,columnPack);
       if(pack.ambiguous)result.packAmbiguo=true;
+      // El modelo no puede convertir un codigo entre parentesis o un dato sin respaldo en stock.
+      // Un pack sin evidencia inequívoca se resuelve en la revisión existente, nunca se acepta por memoria.
+      if(result.unidadesPorBulto>1&&(pack.count!==result.unidadesPorBulto||pack.ambiguous)){
+        result.bultoLeido=result.unidadesPorBulto;
+        // Conserva como opcion una columna de bultos sin texto, pero exige elegir: no es prueba.
+        if(pack.count===null&&!/\([^)]*\d[^)]*\)/u.test(result.producto)&&!pack.ambiguous&&result.bultoLeido<=144)result.bultoSugerido=result.bultoLeido;
+        result.unidadesPorBulto=1;result.bultoDesconocido=true;result.packAmbiguo=true;
+      }
       // El bulto ilegible no se asume unidad: la revisión exige elegir cómo se carga el stock.
       if(bultoDesconocido){result.bultoDesconocido=true;result.packAmbiguo=true;}
       if(!producto)result.productoVacio=true;
       // Devolución, crédito o bonificación con signo: se conserva tal cual, no se carga ni recibe descuento general.
       if(result.cantidad<0||result.precioUnit<0||(result.subtotal!==null&&result.subtotal<0))result.ajuste=true;
       result.revisionImporte=checkInvoiceRow(result);
+      const evidencia=cifras[index].evidencia;
+      if(Object.keys(evidencia).length)result.evidenciaCifras=evidencia;
+      // Una cifra ambigua, ilegible o que no coincide con lo impreso no se acepta en silencio.
+      if(cifras[index].dudosa)result.cifraDudosa=true;
     }
     return result;
     } catch (error) {
@@ -269,7 +341,38 @@ export function extractGeminiInvoice(response,{reviewMode=false}={}) {
       throw error;
     }
   });
-  const descuentoGlobal = boundedNumber(parsed.descuentoGlobal, 1_000_000_000_000, {field:'descuentoGlobal'});
+  if(reviewMode){
+    const codes=new Map();
+    for(const item of items){
+      if(!item.codigo||!item.codigoOrigen)continue;
+      const key=item.codigo,group=codes.get(key)||[];group.push(item);codes.set(key,group);
+    }
+    for(const group of codes.values()){
+      const names=new Set(group.map(item=>item.producto.normalize('NFKC').trim().toUpperCase().replace(/\s+/g,' ')));
+      if(names.size>1)for(const item of group){item.codigo='';item.codigoDudoso=true;item.codigoOrigen='contradictorio';}
+    }
+  }
+  // REV77: el saldo anterior es informativo; si falta o viene mal, no invalida la lectura.
+  const saldoAnterior = typeof parsed.saldoAnterior === 'number' && Number.isFinite(parsed.saldoAnterior)
+    && parsed.saldoAnterior >= 0 && parsed.saldoAnterior <= 1_000_000_000_000 ? parsed.saldoAnterior : 0;
+  const pagosACuenta = typeof parsed.pagosACuenta === 'number' && Number.isFinite(parsed.pagosACuenta)
+    && parsed.pagosACuenta >= 0 && parsed.pagosACuenta <= 1_000_000_000_000 ? parsed.pagosACuenta : 0;
+  const descuentoLeido = boundedNumber(parsed.descuentoGlobal, 1_000_000_000_000, {field:'descuentoGlobal'});
+  const cantidadesPie=importesPieImpresos(parsed.descuentoPieTexto);
+  const cantidadesAdicionales=importesPieImpresos(parsed.descuentoAdicionalTexto);
+  const descuentoPieImpreso=cantidadesPie.length===1?cantidadesPie[0]:null;
+  const pagina=reviewMode?paginaFactura(parsed.paginaTexto):{};
+  const sumaImportes=reviewMode?items.reduce((s,item)=>s+(item.subtotal??item.revisionImporte.expected),0)+saldoAnterior-pagosACuenta:0;
+  const rebajasPosibles=cantidadesAdicionales.length?cantidadesAdicionales:[descuentoLeido];
+  const sumasPosibles=pagina.comprobanteParcial?[]:[sumaImportes,...rebajasPosibles.map(monto=>sumaImportes-monto)];
+  const t=reviewMode?normalizarTotal(parsed.totalTexto,parsed.total,sumasPosibles):null;
+  const totalVisible=Boolean(t?.evidencia&&!t.dudoso&&t.evidencia.estado!=='ausente');
+  const compatibles=totalVisible?cantidadesAdicionales.filter(monto=>Math.round((sumaImportes-monto)*100)===Math.round(t.valor*100)):[];
+  const descuentoAdicionalImpreso=cantidadesAdicionales.length===1?cantidadesAdicionales[0]:compatibles.length===1?compatibles[0]:null;
+  const adicionalDudoso=cantidadesAdicionales.length>1&&descuentoAdicionalImpreso===null;
+  const ajusteDescuento=pagina.comprobanteParcial?{descuentoGlobal:0,descuentoGeneralDocumento:descuentoAdicionalImpreso??descuentoLeido,...(descuentoPieImpreso===null?{}:{descuentoPieDocumento:descuentoPieImpreso})}:
+    reviewMode?invoiceFooterDiscount(items,{...parsed,total:t.valor,totalVisible,descuentoGlobal:descuentoLeido,descuentoPieImpreso,descuentoAdicionalImpreso,adicionalDudoso,saldoAnterior,pagosACuenta}):null;
+  const {descuentoGlobal=descuentoLeido,...extra}=ajusteDescuento??{};
   if (descuentoGlobal > 0) {
     const bases = items.map((item) => item.ajuste ? 0 : Math.max(0,reviewMode&&item.subtotal!==null?item.subtotal:item.cantidad * item.precioUnit - item.descuento+(reviewMode?item.impuestoFila:0)));
     const totalBase = bases.reduce((sum, value) => sum + value, 0);
@@ -292,19 +395,24 @@ export function extractGeminiInvoice(response,{reviewMode=false}={}) {
     });
   }
 
-  // REV77: el saldo anterior es informativo; si falta o viene mal, no invalida la lectura.
-  const saldoAnterior = typeof parsed.saldoAnterior === 'number' && Number.isFinite(parsed.saldoAnterior)
-    && parsed.saldoAnterior >= 0 && parsed.saldoAnterior <= 1_000_000_000_000 ? parsed.saldoAnterior : 0;
-  const pagosACuenta = typeof parsed.pagosACuenta === 'number' && Number.isFinite(parsed.pagosACuenta)
-    && parsed.pagosACuenta >= 0 && parsed.pagosACuenta <= 1_000_000_000_000 ? parsed.pagosACuenta : 0;
+  const total=t?.valor??parsed.total;
+  if (reviewMode) {
+    if(!pagina.comprobanteParcial)markGrossInvoiceSubtotals(items,{total,descuentoGlobal,saldoAnterior,pagosACuenta});
+    if (t.evidencia) extra.evidenciaTotal = t.evidencia;
+    if (t.dudoso) extra.totalDudoso = true;
+    // Solo el CUIT atribuido al emisor sale de la función; el del comprador se usa para compararlo y se descarta.
+    if (parsed.cuitProveedor !== undefined) extra.proveedorCuit = evaluarCuitProveedor(parsed.cuitProveedor, parsed.cuitCliente);
+  }
   return {
     proveedor: boundedText(parsed.proveedor, 160, 'proveedor'),
     nroComprobante: boundedText(parsed.nroComprobante, 80, 'nroComprobante'),
-    total: boundedNumber(parsed.total, 1_000_000_000_000, {field:'total'}),
+    total: boundedNumber(total, 1_000_000_000_000, {field:'total'}),
     descuentoGlobal,
     saldoAnterior,
     pagosACuenta,
     items,
+    ...pagina,
+    ...extra,
   };
 }
 

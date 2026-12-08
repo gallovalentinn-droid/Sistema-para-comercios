@@ -6,7 +6,7 @@ test('una respuesta de corrección perdida bloquea nuevos cobros y escrituras au
   vm.createContext(c);
   // fiadoClaveCorreccion es una función de una línea; se declara el mismo alcance de almacenamiento.
   c.fiadoClaveCorreccion=()=> 'fiado:correccion:u:c';
-  for(const n of ['fiadoHayCorreccionPendiente','guardar','formPago','f5ExigirEscritura','subirALaNube','f3ProcesarOutbox'])vm.runInContext(fuente(n),c);
+  for(const n of ['fiadoHayCorreccionPendiente','validarGuardadoPendiente','guardar','formPago','f5ExigirEscritura','subirALaNube','f3ProcesarOutbox'])vm.runInContext(fuente(n),c);
   assert.equal(c.fiadoHayCorreccionPendiente(),true);assert.throws(()=>c.guardar(),/pendiente/);assert.throws(()=>c.f5ExigirEscritura(),/pendiente/);
   c.formPago('otro');assert.match(mensajes[0],/corrección pendiente/);assert.equal(await c.subirALaNube(),false);assert.equal(await c.f3ProcesarOutbox(),false);
 });

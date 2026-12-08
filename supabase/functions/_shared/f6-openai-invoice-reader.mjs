@@ -1,8 +1,10 @@
 import {
+  addPrintedEvidence,
   buildGeminiInvoiceRequest,
   extractGeminiInvoice,
   F6_INVOICE_MAX_OUTPUT_TOKENS,
 } from './f6-invoice-reader.mjs';
+import {INVOICE_REVIEW_RULES} from './f6-invoice-review.mjs';
 
 export const F6_OPENAI_INVOICE_MODEL = 'gpt-6-luna';
 
@@ -14,7 +16,7 @@ Reglas de lectura visual y control de renglones:
 - producto conserva la descripción IMPRESA. No sustituyas marcas, variedades o sabores por los de filas vecinas. BCO significa blanco; CHOCO significa chocolate; MTA significa menta. Si una abreviatura no es clara, conservala sin expandir.
 - No uses el catálogo ni conocimientos de productos para corregir lo impreso. descripcion sólo expande lo inequívoco y nunca contradice producto.
 - cantidad es la cantidad comprada impresa. unidadesPorBulto es la presentación: X 12 UNI, X 20 UN, 12 UNI X 29 G o TIRA X 10 UNI significan 12, 20, 12 y 10 unidades respectivamente. NO multipliques cantidad por ese número. Gramos, kg, ml, cc, porcentajes y códigos entre paréntesis no son unidades por pack. Si no se ve el dato, usá 1.
-- Separá IVA, impuestos, porcentaje de descuento, precio y subtotal. precioUnit es el precio de la presentación comprada, antes de bonificación, NO el subtotal ni el precio de una unidad suelta dentro del pack.
+- Separá IVA, impuestos, porcentaje de descuento, precio y subtotal. precioUnit es el precio de la presentación comprada, NO el subtotal ni el precio de una unidad suelta dentro del pack. Si hay Unit. Neto explícito, usá ese precio final y descuento=0 para la tasa ya aplicada; si no lo hay, usá el precio antes de bonificación.
 - subtotal es evidencia de la columna de importe final de ESE renglón: transcribilo de la imagen; NO lo calcules, no lo copies de otra fila y no lo ajustes para hacer coincidir los demás números. Si no se ve, usá null.
 - impuestoFila es el importe monetario de impuestos que se agregan por separado al importe de ESA fila. Usá 0 si el impuesto ya está incluido en precioUnit, se agrega sólo al total general o no figura. No confundas un porcentaje como 21% con $21; si la fila muestra una tasa aplicada aparte, calculá sólo ese impuesto sobre su base explícita. No inventes un impuesto para cuadrar una lectura equivocada.
 - Si hay descuento porcentual por fila, descuento es su importe monetario total. Para una fila de 2 presentaciones de $100 con 5% de descuento, cantidad=2, precioUnit=100, descuento=10, subtotal=190. Un descuento general se informa sólo en descuentoGlobal.
@@ -34,13 +36,14 @@ export function buildOpenAIInvoiceRequest({imageBase64, mediaType, imageParts = 
   row.properties.subtotal = {type:['number','null'],description:'Importe final impreso en este renglón; null si no es visible. No calcularlo.'};
   row.properties.impuestoFila = {type:'number',description:'Impuestos agregados por separado al importe de esta fila; 0 si ya están incluidos en el precio o no figuran.'};
   row.required.push('subtotal','impuestoFila');
+  addPrintedEvidence(schema);
   return {
     model,
     store:false,
     reasoning:{effort:'medium'},
     max_output_tokens:F6_INVOICE_MAX_OUTPUT_TOKENS,
     input:[{role:'user',content:[
-      {type:'input_text',text:baseline.input[0].text + READING_RULES},
+      {type:'input_text',text:baseline.input[0].text + READING_RULES + '\n' + INVOICE_REVIEW_RULES},
       {type:'input_image',image_url:`data:${mediaType};base64,${imageBase64}`,detail:'high'},
       ...imageParts.map(part=>({type:'input_image',image_url:`data:${part.mediaType};base64,${part.imageBase64}`,detail:'high'})),
     ]}],
@@ -63,7 +66,7 @@ function presentationUnits(producto) {
   return unique.length === 1 ? unique[0] : null;
 }
 
-export function extractOpenAIInvoice(response,{reviewMode=false}={}) {
+export function extractOpenAIInvoice(response,{reviewMode=false,requireCodeEvidence=false}={}) {
   if (!response || response.status !== 'completed') throw new Error('F6_OPENAI_INCOMPLETE');
   const content = (Array.isArray(response.output) ? response.output : [])
     .filter(m=>m?.type === 'message' && m.role === 'assistant')
@@ -77,7 +80,7 @@ export function extractOpenAIInvoice(response,{reviewMode=false}={}) {
   let invoice;
   try {
     // Keep the same limits, financial adjustments and discount allocation as Gemini.
-    invoice = extractGeminiInvoice({status:'completed',steps:[{type:'model_output',content:[{type:'text',text:texts[0].text}]}]},{reviewMode});
+    invoice = extractGeminiInvoice({status:'completed',steps:[{type:'model_output',content:[{type:'text',text:texts[0].text}]}]},{reviewMode,requireCodeEvidence});
   } catch (e) {
     throw invalid(e.diagnostic?.field ?? 'response',e.diagnostic?.reason ?? 'INVALID_INVOICE',e.diagnostic?.row);
   }

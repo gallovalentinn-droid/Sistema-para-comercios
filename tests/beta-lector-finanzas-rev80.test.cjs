@@ -84,13 +84,30 @@ test('deuda y pagos conocidos mantienen los importes conciliados', () => {
   }
 });
 
+test('R7: una fila financiera excluida deja de contar como deuda o pago, también si vino duplicada', () => {
+  const ctx = entorno();
+  for (const [nombre, total, signo] of [['SALDO ANTERIOR', 10500, 'deuda'], ['PAGO A CUENTA', 9500, 'pagos']]) {
+    const parsed = factura(nombre, {total});
+    const filas = ctx.rev70PrepararFilas(parsed, catalogo, ctx.rev70MemoriaVacia());
+    filas[1].excluida = true;
+    const cuenta = ctx.rev78CuentaTicket(parsed, filas);
+    assert.equal(cuenta[signo], 0, nombre);
+    assert.equal(cuenta.totalMercaderia, total, nombre);
+    assert.equal(cuenta.revisar, false, nombre);
+    // Informada además como importe separado: la decisión rige en ambos lugares.
+    const duplicado = factura(nombre, {total, [signo === 'deuda' ? 'saldoAnterior' : 'pagosACuenta']: 500});
+    const filasDup = ctx.rev70PrepararFilas(duplicado, catalogo, ctx.rev70MemoriaVacia());
+    filasDup[1].excluida = true;
+    assert.equal(ctx.rev78CuentaTicket(duplicado, filasDup)[signo], 0, nombre + ' duplicado');
+  }
+});
+
 test('cargar productos con filas financieras omitidas termina con aviso correcto', () => {
   const ctx = entorno();
   ctx.cargar(factura('DEUDA', {total: 10500}));
   assert.equal(ctx.remito.length, 1);
   assert.equal(ctx.remito[0].prodId, 'yerba');
-  assert.equal(ctx.resultadoAviso.tipo, 'ok');
-  assert.doesNotMatch(ctx.resultadoAviso.mensaje, /sin elegir/);
+  assert.equal(ctx.resultadoAviso, undefined);
 });
 
 test('cargar saldo a favor mantiene la advertencia de total y no lo cuenta sin elegir', () => {
@@ -98,8 +115,7 @@ test('cargar saldo a favor mantiene la advertencia de total y no lo cuenta sin e
   ctx.cargar(factura('SALDO A FAVOR'));
   assert.equal(ctx.remitoHeader.revisarTicket, true);
   assert.equal(ctx.remitoHeader.total, '9500.00');
-  assert.equal(ctx.resultadoAviso.tipo, 'ok');
-  assert.doesNotMatch(ctx.resultadoAviso.mensaje, /sin elegir/);
+  assert.equal(ctx.resultadoAviso, undefined);
 });
 
 test('un producto de cantidad positiva sin elegir sigue generando aviso rojo', () => {
@@ -114,8 +130,7 @@ test('un producto de cantidad cero no se cuenta entre los sin elegir', () => {
   const ctx = entorno(), parsed = factura('PRODUCTO DESCONOCIDO', {total: 10000});
   parsed.items[1].cantidad = 0;
   ctx.cargar(parsed);
-  assert.equal(ctx.resultadoAviso.tipo, 'ok');
-  assert.doesNotMatch(ctx.resultadoAviso.mensaje, /sin elegir/);
+  assert.equal(ctx.resultadoAviso, undefined);
 });
 
 test('una fila financiera convertida manualmente en producto sigue cargándose', () => {
@@ -127,6 +142,6 @@ test('una fila financiera convertida manualmente en producto sigue cargándose',
   ctx.$('#okRev').onclick();
   assert.equal(ctx.remito.length, 1);
   assert.equal(ctx.remito[0].cant, 2);
-  assert.equal(ctx.resultadoAviso.tipo, 'ok');
+  assert.equal(ctx.resultadoAviso, undefined);
   assert.equal(ctx.remitoHeader.revisarTicket, false);
 });

@@ -59,7 +59,7 @@ async function attempt({provider, apiKey, input, fetchImpl, timeoutMs, reviewMod
     stage = 'response';
     const body = await Promise.race([expired,response.json()]);
     stage = 'validation';
-    const invoice = openai ? extractOpenAIInvoice(body,{reviewMode}) : extractGeminiInvoice(body,{reviewMode});
+    const invoice = openai ? extractOpenAIInvoice(body,{reviewMode,requireCodeEvidence:reviewMode}) : extractGeminiInvoice(body,{reviewMode,requireCodeEvidence:reviewMode});
     const iaUsage = openai ? extractOpenAIUsage(body) : extractGeminiUsage(body);
     return {invoice,iaUsage,provider,model:openai ? F6_OPENAI_INVOICE_MODEL : F6_INVOICE_MODEL};
   } catch (error) {

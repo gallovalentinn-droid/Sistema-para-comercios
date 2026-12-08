@@ -69,8 +69,9 @@ test('R70-01: si el impreso es seguro y la descripción apunta a otro producto, 
 
 test('R70-01: la descripción todavía resuelve cuando es compatible con lo impreso', () => {
   const r = emp('SPEED LATA', 'Lata Speed 473 ml');
-  assert.equal(r.estado, 'seguro');
-  assert.equal(r.producto.nombre, 'Lata Speed 473ml');
+  assert.equal(r.estado, 'dudoso', 'El tamaño no está impreso');
+  assert.equal(r.producto, null);
+  assert.equal(emp('SPEED LATA 473ML', 'Lata Speed 473 ml').producto.nombre, 'Lata Speed 473ml');
 });
 
 test('R70-02: un atado distinto no queda como Coincide', () => {

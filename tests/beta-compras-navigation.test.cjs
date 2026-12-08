@@ -143,7 +143,7 @@ test('revisar una factura con un producto nuevo no cambia el catálogo hasta con
   const context = {
     db:{productos:[]}, remito:[], productosFacturaPendientes:[],
     remitoHeader:{proveedor:'',nroComprobante:'',total:''},
-    coincidenciaProducto:()=>null, numFactura:value=>Number(value)||0,
+    coincidenciaProducto:()=>null, numFactura:value=>Number(value)||0, num:Number,
     f5RolActual:()=>'',
     detectarBulto:()=>1, $m:value=>String(value),
     modal:options=>{captured=options;},
@@ -158,16 +158,17 @@ test('revisar una factura con un producto nuevo no cambia el catálogo hasta con
   vm.runInContext(html.slice(html.indexOf('let facturaIA=null;'), html.indexOf('function abrirRevisionFactura(')), context);
   vm.runInContext(functionSource(html, 'abrirRevisionFactura'), context);
   context.abrirRevisionFactura({items:[{producto:'Nuevo artículo',cantidad:2,precioUnit:500}], proveedor:'Proveedor'});
-  vm.runInContext(`revisionFactura[0].prodId='__nuevo__'`, context);
+  vm.runInContext(`Object.assign(revisionFactura[0],{prodId:'__nuevo__',unidadNueva:'unidad',precioVentaNuevo:'900'})`, context);
   captured.alAbrir({});
   button.onclick();
   assert.equal(context.db.productos.length, 0);
   assert.equal(context.productosFacturaPendientes.length, 1);
   assert.equal(context.remito.length, 1);
   assert.equal(context.remito[0].prodId, 'new-1');
+  assert.equal(context.remito[0].precio, 900);
 });
 
-test('confirmar la factura agrega el producto nuevo una sola vez con su stock', () => {
+test('confirmar la factura agrega el producto nuevo una sola vez con su stock', async () => {
   const html = source();
   const nuevo = {id:'new-1',nombre:'Nuevo artículo',stock:0,costo:500,precio:0};
   const nodes = new Map();
@@ -180,7 +181,7 @@ test('confirmar la factura agrega el producto nuevo una sola vez con su stock', 
   const context = {
     remito:[{prodId:'new-1',cant:2,porBulto:1,costoU:'500',totalL:'1000',descuento:0,precio:''}],
     remitoHeader:{proveedor:'',nroComprobante:'',total:''},
-    productosFacturaPendientes:[nuevo], db:{productos:[]},
+    productosFacturaPendientes:[nuevo], db:{productos:[],movs:[]}, f3OpsPendientesEnGuardar:[], snapshotLocal:null, compraFacturaEnPersistencia:false, compraFacturaCajaAntes:null,
     ic:()=>'', esc:value=>String(value||''),
     $:node, modal:options=>{captured=options;},
     pintarRemito:()=>{}, productoEnFactura:id=>context.productosFacturaPendientes.find(p=>p.id===id)||context.db.productos.find(p=>p.id===id),
@@ -188,17 +189,23 @@ test('confirmar la factura agrega el producto nuevo una sola vez con su stock', 
     costoLinea:line=>Number(line.costoU), num:value=>Number(value)||0,
     numImportacion:value=>({blank:String(value).trim()==='',ok:Number.isFinite(Number(value)),value:Number(value)}),
     movimiento:()=>{}, guardar:()=>{saves++;}, cerrarModal:()=>{}, render:()=>{},
-    aviso:()=>{}, resumenCostos:()=>{},
+    aviso:()=>{}, resumenCostos:()=>{}, normalizarBusqueda:value=>String(value).trim().toLowerCase(),
+    validarGuardadoPendiente:()=>{},
   };
   vm.createContext(context);
-  vm.runInContext(`${functionSource(html, 'productoFacturaNuevoSinPrecio')}\n${functionSource(html, 'panelIngreso')}`, context);
+  vm.runInContext([
+    functionSource(html,'productoFacturaNuevoSinPrecio'),
+    functionSource(html,'rev96ProveedorMemoria'),
+    html.slice(html.indexOf('function paginaComprobanteCompra('),html.indexOf('function panelIngreso(')),
+    functionSource(html,'panelIngreso'),
+  ].join('\n'), context);
   context.panelIngreso(false, 'manual');
-  captured.alAbrir({});
-  nodes.get('#okIng').onclick();
+  captured.alAbrir({querySelectorAll:()=>[]});
+  await nodes.get('#okIng').onclick();
   assert.equal(context.db.productos.length, 0);
   assert.equal(saves, 0);
   context.remito[0].precio='900';
-  nodes.get('#okIng').onclick();
+  await nodes.get('#okIng').onclick();
   assert.equal(context.db.productos.length, 1);
   assert.equal(context.db.productos[0].stock, 2);
   assert.equal(context.db.productos[0].precio, 900);
