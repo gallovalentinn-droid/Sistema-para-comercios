@@ -1165,6 +1165,21 @@ body:has(.ov.reader-v2) #mcLectorLaboratorio{display:none!important}
  .reader-v2 .mod-f:has(>#volverFotoFac)>#volverFotoFac,.reader-v2 .mod-f:has(>#volverFotoFac)>#okRev{grid-row:1}
 }
 
+/* En ventanas bajas, los avisos y los productos comparten el desplazamiento. */
+@media (max-height: 720px) {
+  .reader-v2 .mod-b {
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+  }
+  .reader-v2 #revTabla,
+  .reader-v2 .reader-list {
+    flex: none;
+  }
+  .reader-v2 .reader-list {
+    overflow: visible;
+  }
+}
+
 </style>
 </head>
 <body>
@@ -1242,8 +1257,8 @@ body:has(.ov.reader-v2) #mcLectorLaboratorio{display:none!important}
 const MICOMERCIO_BUILD=Object.freeze({
   version:'6.0.0-f6-rc2',
   phase:'F6',
-  packageRevision:112,
-  packageEdition:'2026-12-08-rev112-lector-r54',
+  packageRevision:113,
+  packageEdition:'2026-12-09-rev113-lector-pantallas-bajas-r1',
   baseBuild:'5.0.0-f5-rc2',
   projectionContract:'f5-projection-v1',
   configContract:'11-canonical+6-legacy-only',
