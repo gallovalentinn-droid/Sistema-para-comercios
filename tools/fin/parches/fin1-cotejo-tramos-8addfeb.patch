@@ -1,0 +1,394 @@
+FIN1: variante del cotejo por tramos (no adoptada; el candidato sigue siendo el cotejo completo).
+Base: 8addfeb91af05a898ac0db148b481bb998416f17 (8addfeb, "feat(fin): preparar disparador pg_cron de FIN1 en Docker")
+Incluye el SQL, las opciones del laboratorio y sus pruebas. Motivo y resultados: FIN1.md.
+Comprobar: git apply --check tools/fin/parches/fin1-cotejo-tramos-8addfeb.patch
+Aplicar:   git apply tools/fin/parches/fin1-cotejo-tramos-8addfeb.patch
+
+diff --git a/FIN1-RESUMEN-PROYECCION.sql b/FIN1-RESUMEN-PROYECCION.sql
+index f4125a5f3930c4726c672eeebd662bd1565607ec..e76b4330d61869133cdeddb78dfa884ee4edc55e 100644
+--- a/FIN1-RESUMEN-PROYECCION.sql
++++ b/FIN1-RESUMEN-PROYECCION.sql
+@@ -91,6 +91,12 @@ create table if not exists fin_private.estado_cotejo (
+   comercio_id uuid primary key,
+   ultimo_cotejo_at timestamptz not null
+ );
++-- Cotejo por tramos: avance del ciclo en curso. tramo_hasta nulo = ningún ciclo en curso.
++alter table fin_private.estado_cotejo add column if not exists ciclo_inicio_at timestamptz;
++alter table fin_private.estado_cotejo add column if not exists ciclo_desde date;
++alter table fin_private.estado_cotejo add column if not exists ciclo_hasta date;
++alter table fin_private.estado_cotejo add column if not exists tramo integer;
++alter table fin_private.estado_cotejo add column if not exists tramo_hasta date;
+ 
+ alter table fin_private.contribuciones enable row level security;
+ alter table fin_private.diario enable row level security;
+@@ -477,8 +483,14 @@ begin
+ end $$;
+ 
+ -- Trabajo privado por comercio. El llamador puede pulsar con mayor frecuencia que el cotejo.
+--- La reparación y la marca de éxito pertenecen a la misma transacción.
+-create or replace function fin_private.cotejo_periodico(p_comercio uuid, p_ventana integer default 30)
++-- La reparación y la marca de éxito (o el avance del tramo) pertenecen a la misma transacción.
++-- p_tramo nulo: la ventana completa en un pulso. p_tramo = n: un ciclo por hora que recorre la ventana
++-- en tramos de n días, del más reciente al más viejo, uno por pulso. Un pulso que falla o vence su
++-- tiempo no avanza: el siguiente retoma el mismo tramo.
++drop function if exists fin_private.pulso_cotejo(uuid, integer);
++drop function if exists fin_private.cotejo_periodico(uuid, integer);
++create or replace function fin_private.cotejo_periodico(p_comercio uuid, p_ventana integer default 30,
++                                                        p_tramo integer default null)
+ returns jsonb language plpgsql set search_path = '' as $$
+ declare
+   v_inicio timestamptz;
+@@ -487,9 +499,14 @@ declare
+   v_desde date;
+   v_hasta date;
+   v_resultado jsonb;
++  e fin_private.estado_cotejo%rowtype;
++  v_n integer;
++  v_t_desde date;
++  v_t_hasta date;
+ begin
+   if p_comercio is null then raise exception 'FIN_COMERCIO_REQUERIDO'; end if;
+   if p_ventana is null or p_ventana not between 1 and 92 then raise exception 'FIN_VENTANA_INVALIDA'; end if;
++  if p_tramo is not null and p_tramo not between 1 and p_ventana then raise exception 'FIN_TRAMO_INVALIDO'; end if;
+ 
+   if not pg_try_advisory_xact_lock(hashtextextended('fin_private.lote:' || p_comercio::text, 0)) then
+     return jsonb_build_object('estado', 'ocupado');
+@@ -499,21 +516,59 @@ begin
+   if v_historia is null then return jsonb_build_object('estado', 'sin_cobertura'); end if;
+ 
+   v_inicio := clock_timestamp();
+-  select ultimo_cotejo_at into v_ultimo from fin_private.estado_cotejo where comercio_id = p_comercio;
+-  if v_ultimo > v_inicio - interval '1 hour' then
+-    return jsonb_build_object('estado', 'vigente', 'ultimo_cotejo_at', v_ultimo);
++  select * into e from fin_private.estado_cotejo where comercio_id = p_comercio;
++
++  if p_tramo is null then
++    if e.ultimo_cotejo_at > v_inicio - interval '1 hour' then
++      return jsonb_build_object('estado', 'vigente', 'ultimo_cotejo_at', e.ultimo_cotejo_at);
++    end if;
++    v_hasta := private.business_date(p_comercio, v_inicio);
++    v_desde := greatest(v_historia, v_hasta - (p_ventana - 1));
++    if v_desde > v_hasta then return jsonb_build_object('estado', 'sin_cobertura'); end if;
++
++    v_resultado := fin_private.cotejar(p_comercio, v_desde, v_hasta, true);
++    v_ultimo := clock_timestamp();
++    -- Una pasada completa reemplaza cualquier ciclo por tramos en curso.
++    insert into fin_private.estado_cotejo (comercio_id, ultimo_cotejo_at, ciclo_inicio_at)
++    values (p_comercio, v_ultimo, v_inicio)
++    on conflict (comercio_id) do update set ultimo_cotejo_at = excluded.ultimo_cotejo_at,
++      ciclo_inicio_at = excluded.ciclo_inicio_at, ciclo_desde = null, ciclo_hasta = null, tramo = null, tramo_hasta = null;
++    return v_resultado || jsonb_build_object('estado', 'ejecutado', 'desde', v_desde, 'hasta', v_hasta,
++                                             'ultimo_cotejo_at', v_ultimo);
+   end if;
+ 
+-  v_hasta := private.business_date(p_comercio, v_inicio);
+-  v_desde := greatest(v_historia, v_hasta - (p_ventana - 1));
+-  if v_desde > v_hasta then return jsonb_build_object('estado', 'sin_cobertura'); end if;
++  if e.tramo_hasta is null then
++    -- Nuevo ciclo: la compuerta horaria cuenta desde el inicio del ciclo anterior.
++    if coalesce(e.ciclo_inicio_at, e.ultimo_cotejo_at) > v_inicio - interval '1 hour' then
++      return jsonb_build_object('estado', 'vigente', 'ultimo_cotejo_at', e.ultimo_cotejo_at);
++    end if;
++    v_hasta := private.business_date(p_comercio, v_inicio);
++    v_desde := greatest(v_historia, v_hasta - (p_ventana - 1));
++    if v_desde > v_hasta then return jsonb_build_object('estado', 'sin_cobertura'); end if;
++    e.ciclo_inicio_at := v_inicio; e.ciclo_desde := v_desde; e.ciclo_hasta := v_hasta;
++    v_n := 1; v_t_hasta := v_hasta;
++  else
++    v_desde := greatest(e.ciclo_desde, v_historia); v_hasta := e.ciclo_hasta;
++    v_n := e.tramo + 1; v_t_hasta := e.tramo_hasta;
++  end if;
++  v_t_desde := greatest(v_desde, v_t_hasta - (p_tramo - 1));
+ 
+-  v_resultado := fin_private.cotejar(p_comercio, v_desde, v_hasta, true);
++  v_resultado := fin_private.cotejar(p_comercio, v_t_desde, v_t_hasta, true);
+   v_ultimo := clock_timestamp();
+-  insert into fin_private.estado_cotejo (comercio_id, ultimo_cotejo_at) values (p_comercio, v_ultimo)
+-  on conflict (comercio_id) do update set ultimo_cotejo_at = excluded.ultimo_cotejo_at;
+-  return v_resultado || jsonb_build_object('estado', 'ejecutado', 'desde', v_desde, 'hasta', v_hasta,
+-                                           'ultimo_cotejo_at', v_ultimo);
++  if v_t_desde <= v_desde then
++    insert into fin_private.estado_cotejo (comercio_id, ultimo_cotejo_at, ciclo_inicio_at)
++    values (p_comercio, v_ultimo, e.ciclo_inicio_at)
++    on conflict (comercio_id) do update set ultimo_cotejo_at = excluded.ultimo_cotejo_at,
++      ciclo_inicio_at = excluded.ciclo_inicio_at, ciclo_desde = null, ciclo_hasta = null, tramo = null, tramo_hasta = null;
++  else
++    insert into fin_private.estado_cotejo (comercio_id, ultimo_cotejo_at, ciclo_inicio_at, ciclo_desde, ciclo_hasta, tramo, tramo_hasta)
++    values (p_comercio, coalesce(e.ultimo_cotejo_at, '-infinity'), e.ciclo_inicio_at, e.ciclo_desde, e.ciclo_hasta, v_n, v_t_desde - 1)
++    on conflict (comercio_id) do update set ciclo_inicio_at = excluded.ciclo_inicio_at, ciclo_desde = excluded.ciclo_desde,
++      ciclo_hasta = excluded.ciclo_hasta, tramo = excluded.tramo, tramo_hasta = excluded.tramo_hasta;
++  end if;
++  return v_resultado || jsonb_build_object('estado', 'ejecutado', 'tramo', v_n, 'desde', v_t_desde, 'hasta', v_t_hasta,
++    'ciclo_desde', v_desde, 'ciclo_hasta', v_hasta, 'ciclo_completo', v_t_desde <= v_desde,
++    'ultimo_cotejo_at', case when v_t_desde <= v_desde then v_ultimo else e.ultimo_cotejo_at end);
+ end $$;
+ 
+ -- Modo comparación: cálculo independiente desde las tablas de negocio, sin usar contribuciones.
+@@ -642,7 +697,8 @@ begin
+ end $$;
+ 
+ -- Cotejo programado: cotejo_periodico ya devuelve 'ocupado', 'sin_cobertura' o 'vigente' sin trabajar.
+-create or replace function fin_private.pulso_cotejo(p_comercio uuid, p_ventana integer default 30) returns jsonb
++create or replace function fin_private.pulso_cotejo(p_comercio uuid, p_ventana integer default 30,
++                                                    p_tramo integer default null) returns jsonb
+ language plpgsql set search_path = '' as $$
+ declare v_inicio timestamptz := clock_timestamp(); v_r jsonb;
+ begin
+@@ -650,7 +706,7 @@ begin
+   if not fin_private.autorizado(p_comercio) then
+     v_r := jsonb_build_object('estado', 'no_autorizado');
+   else
+-    v_r := fin_private.cotejo_periodico(p_comercio, p_ventana);
++    v_r := fin_private.cotejo_periodico(p_comercio, p_ventana, p_tramo);
+   end if;
+   insert into fin_private.pulsos (comercio_id, trabajo, inicio_at, fin_at, estado, resultado)
+   values (p_comercio, 'cotejo', v_inicio, clock_timestamp(), v_r->>'estado', v_r);
+diff --git a/supabase/tests/fin/cron.sql b/supabase/tests/fin/cron.sql
+index b5800b40ea18fff0050fec9a7063a1457da095d7..9a3e474c2ca9f34836a917a26913b9ea878c3966 100644
+--- a/supabase/tests/fin/cron.sql
++++ b/supabase/tests/fin/cron.sql
+@@ -179,6 +179,95 @@ begin
+   perform pg_temp.eq('cotejo vigente', fin_private.pulso_cotejo(a)->>'estado', 'vigente');
+   perform pg_temp.eq('referencia tras cotejo', (select count(*) from fin_private.comparar_referencia(a, ayer - 2, hoy)), 0::bigint);
+ 
++  -- ------------------------------------------------------------ cotejo por tramos
++  -- Un hueco real de orden de commit en cada día de la ventana (hoy-3..hoy): marcas anteriores a los
++  -- cursores, así que el lote no las ve. Ventana de 4 días en tramos de 1 día.
++  for k in 0..3 loop
++    insert into public.ventas(id, comercio_id, legacy_id, caja_sesion_id, device_id, ticket_seq, ticket_ref,
++        occurred_at_device, received_at_server, business_date, subtotal, total, forma)
++      values (gen_random_uuid(), a, 'cat' || k, ses_a, dev_a, 20 + k, 'CAT-' || k, (hoy - k)::timestamp + interval '9 h',
++              (select marca_at from fin_private.cursores where comercio_id = a and fuente = 'ventas') - interval '1 min',
++              hoy - k, 10.01 * (k + 1), 10.01 * (k + 1), 'efectivo');
++  end loop;
++  insert into public.venta_pagos(comercio_id, venta_id, forma, monto, created_at)
++    select v.comercio_id, v.id, 'efectivo', v.total,
++           (select marca_at from fin_private.cursores where comercio_id = a and fuente = 'venta_pagos') - interval '1 min'
++      from public.ventas v where v.comercio_id = a and v.legacy_id like 'cat%';
++  perform pg_temp.eq('huecos invisibles al lote', fin_private.pulso_lote(a)->>'estado', 'al_dia');
++  perform pg_temp.eq('huecos en los cuatro días', (select count(distinct dia) from fin_private.comparar_referencia(a, hoy - 3, hoy)), 4::bigint);
++  update fin_private.estado_cotejo set ultimo_cotejo_at = clock_timestamp() - interval '2 hours',
++    ciclo_inicio_at = clock_timestamp() - interval '2 hours' where comercio_id = a;
++
++  -- Referencia: la pasada completa, en un bloque que se revierte.
++  begin
++    r := fin_private.pulso_cotejo(a, 4);
++    perform pg_temp.eq('pasada completa repara cuatro días', jsonb_array_length(r->'dias_con_diferencia'), 4);
++    h := pg_temp.huella(a);
++    raise exception 'REVERTIR_REFERENCIA';
++  exception when others then
++    if sqlerrm <> 'REVERTIR_REFERENCIA' then raise; end if;
++  end;
++  perform pg_temp.eq('referencia revertida', (select count(distinct dia) from fin_private.comparar_referencia(a, hoy - 3, hoy)), 4::bigint);
++
++  begin
++    perform fin_private.pulso_cotejo(a, 4, 5);
++    raise exception 'TEST_FAIL tramo mayor que la ventana';
++  exception when others then
++    if sqlerrm <> 'FIN_TRAMO_INVALIDO' then raise; end if;
++  end;
++
++  r := fin_private.pulso_cotejo(a, 4, 1);
++  perform pg_temp.eq('tramo 1', r->>'tramo', '1');
++  perform pg_temp.eq('tramo 1 es hoy', array[r->>'desde', r->>'hasta'], array[hoy::text, hoy::text]);
++  perform pg_temp.eq('tramo 1 repara solo hoy', r->'dias_con_diferencia', to_jsonb(array[hoy]));
++  perform pg_temp.eq('ciclo abierto', r->>'ciclo_completo', 'false');
++  perform pg_temp.eq('avance guardado', (select array[tramo::text, tramo_hasta::text] from fin_private.estado_cotejo where comercio_id = a),
++    array['1', ayer::text]);
++
++  -- Un fallo en el tramo 2 no avanza; la pausa interna tampoco.
++  create function pg_temp.falla_tramo() returns trigger language plpgsql as $f$
++  declare d date := case when tg_op = 'DELETE' then old.dia else new.dia end;
++  begin
++    if d = private.business_date('a1000000-0000-4000-8000-000000000001', clock_timestamp()) - 1 then
++      raise exception 'FALLA_TRAMO_SIMULADA';
++    end if;
++    return coalesce(new, old);
++  end $f$;
++  create trigger fin_falla_tramo before insert or delete on fin_private.contribuciones
++    for each row execute function pg_temp.falla_tramo();
++  begin
++    perform fin_private.pulso_cotejo(a, 4, 1);
++    raise exception 'TEST_FAIL el tramo no falló';
++  exception when others then
++    if sqlerrm <> 'FALLA_TRAMO_SIMULADA' then raise; end if;
++  end;
++  drop trigger fin_falla_tramo on fin_private.contribuciones;
++  perform pg_temp.eq('fallo conserva el avance', (select array[tramo::text, tramo_hasta::text] from fin_private.estado_cotejo where comercio_id = a),
++    array['1', ayer::text]);
++  update fin_private.trabajo_comercio set habilitado = false where comercio_id = a;
++  perform pg_temp.eq('tramo en pausa', fin_private.pulso_cotejo(a, 4, 1)->>'estado', 'no_autorizado');
++  update fin_private.trabajo_comercio set habilitado = true where comercio_id = a;
++  perform pg_temp.eq('pausa conserva el avance', (select tramo from fin_private.estado_cotejo where comercio_id = a), 1);
++
++  r := fin_private.pulso_cotejo(a, 4, 1);
++  perform pg_temp.eq('retoma el tramo 2', array[r->>'tramo', r->>'desde'], array['2', ayer::text]);
++  perform pg_temp.eq('tramo 2 repara ayer', r->'dias_con_diferencia', to_jsonb(array[ayer]));
++  r := fin_private.pulso_cotejo(a, 4, 1);
++  perform pg_temp.eq('tramo 3', array[r->>'tramo', r->>'desde'], array['3', (hoy - 2)::text]);
++  r := fin_private.pulso_cotejo(a, 4, 1);
++  perform pg_temp.eq('tramo 4 cierra el ciclo', array[r->>'tramo', r->>'desde', r->>'ciclo_completo'], array['4', (hoy - 3)::text, 'true']);
++  perform pg_temp.eq('tramos iguales a la pasada completa', pg_temp.huella(a), h);
++  perform pg_temp.eq('referencia tras tramos', (select count(*) from fin_private.comparar_referencia(a, hoy - 3, hoy)), 0::bigint);
++  perform pg_temp.eq('ciclo cerrado', (select tramo_hasta from fin_private.estado_cotejo where comercio_id = a), null::date);
++  perform pg_temp.eq('ciclo vigente', fin_private.pulso_cotejo(a, 4, 1)->>'estado', 'vigente');
++  update fin_private.estado_cotejo set ciclo_inicio_at = ciclo_inicio_at - interval '1 hour' where comercio_id = a;
++  r := fin_private.pulso_cotejo(a, 4, 1);
++  perform pg_temp.eq('nuevo ciclo sin diferencias', array[r->>'tramo', r->>'dias_con_diferencia'], array['1', '[]']);
++  -- Una pasada completa reemplaza el ciclo en curso.
++  update fin_private.estado_cotejo set ultimo_cotejo_at = ultimo_cotejo_at - interval '1 hour' where comercio_id = a;
++  perform pg_temp.eq('pasada completa', fin_private.pulso_cotejo(a, 4)->>'estado', 'ejecutado');
++  perform pg_temp.eq('pasada completa cierra el ciclo', (select tramo from fin_private.estado_cotejo where comercio_id = a), null::integer);
++
+   -- ------------------------------------------------------------ aislamiento
+   perform pg_temp.eq('comercio B intacto', pg_temp.huella(b), hb);
+   perform pg_temp.eq('pulsos solo de A', (select count(*) from fin_private.pulsos where comercio_id = b), 0::bigint);
+diff --git a/supabase/tests/fin/resumen.sql b/supabase/tests/fin/resumen.sql
+index ec3c2db38b30be6d2bbc524ae994c626853834f6..0d107943a83cd524d223b3fcd152795cb71b57a2 100644
+--- a/supabase/tests/fin/resumen.sql
++++ b/supabase/tests/fin/resumen.sql
+@@ -275,8 +275,8 @@ begin
+     values ('c1000000-0000-4000-8000-000000000001', 'FIN fixture sin historia', 'America/Argentina/Buenos_Aires', '00:00');
+   perform pg_temp.eq('sin historia no inicia', fin_private.cotejo_periodico('c1000000-0000-4000-8000-000000000001')->>'estado', 'sin_cobertura');
+   perform pg_temp.eq('sin historia no marca', (select count(*) from fin_private.estado_cotejo where comercio_id = 'c1000000-0000-4000-8000-000000000001'), 0::bigint);
+-  perform pg_temp.eq('cotejo privado authenticated', has_function_privilege('authenticated', 'fin_private.cotejo_periodico(uuid,integer)', 'EXECUTE'), false);
+-  perform pg_temp.eq('cotejo privado anon', has_function_privilege('anon', 'fin_private.cotejo_periodico(uuid,integer)', 'EXECUTE'), false);
++  perform pg_temp.eq('cotejo privado authenticated', has_function_privilege('authenticated', 'fin_private.cotejo_periodico(uuid,integer,integer)', 'EXECUTE'), false);
++  perform pg_temp.eq('cotejo privado anon', has_function_privilege('anon', 'fin_private.cotejo_periodico(uuid,integer,integer)', 'EXECUTE'), false);
+   perform pg_temp.eq('estado de cotejo privado', has_table_privilege('authenticated', 'fin_private.estado_cotejo', 'SELECT'), false);
+   begin
+     perform fin_private.cotejo_periodico(a, 93);
+diff --git a/tests/fin-cron-sql.test.cjs b/tests/fin-cron-sql.test.cjs
+index 5216b315511c8341de60938839ef7cbcf1639dea..1318dc19c3cea6884858c40c0becaca5399acef0 100644
+--- a/tests/fin-cron-sql.test.cjs
++++ b/tests/fin-cron-sql.test.cjs
+@@ -57,7 +57,7 @@ test('FIN1 paquete de comparación: sin RPC públicas y pulsos privados',{skip:!
+   assert.equal(await sql("select count(*) from public.comercios where nombre like 'FIN cron%'"),'0');
+ });
+ 
+-test('FIN1 con pg_cron real: base sintética, huecos, colisiones, timeout y pausa',{skip:!enabled,timeout:240000},async t=>{
++test('FIN1 con pg_cron real: base sintética, huecos, colisiones, timeout, pausa y tramos',{skip:!enabled,timeout:360000},async t=>{
+   assert.equal(await sql("select to_regprocedure('fin_private.pulso_lote(uuid,integer)') is not null"),'t','Falta el paquete de comparación en la base sintética');
+   assert.equal(await sql("select to_regprocedure('public.fin_resumen_v1(uuid,date,date)') is null"),'t','La base sintética conserva las RPC públicas');
+   const C='c2000000-0000-4000-8000-0000000000a1',B='c2000000-0000-4000-8000-0000000000b1';
+@@ -221,6 +221,55 @@ test('FIN1 con pg_cron real: base sintética, huecos, colisiones, timeout y paus
+       assert.equal(await referencia(),'0');
+     });
+ 
++    // Cotejo por tramos de 1 día sobre la historia de C (hoy-2..hoy): tramos hoy, ayer, anteayer.
++    const tramos=desde=>sql(`select coalesce(string_agg(resultado->>'tramo', ',' order by inicio_at), '') from fin_private.pulsos
++      where comercio_id='${C}' and trabajo='cotejo' and estado='ejecutado' and inicio_at > '${desde}'`);
++    const nuevoCiclo=()=>sql(`update fin_private.estado_cotejo set ciclo_inicio_at = clock_timestamp() - interval '2 hours',
++        ultimo_cotejo_at = clock_timestamp() - interval '2 hours', ciclo_desde = null, ciclo_hasta = null, tramo = null, tramo_hasta = null
++      where comercio_id='${C}';
++      update fin_private.diario set vendido = vendido + 1 where comercio_id='${C}' and dia='${ayer}';`);
++    const cicloCompleto=desde=>hasta('ciclo completo',`select exists (select 1 from fin_private.pulsos where comercio_id='${C}' and trabajo='cotejo'
++      and (resultado->>'ciclo_completo')::boolean and inicio_at > '${desde}')`);
++
++    await t.test('cotejo por tramos con pg_cron real: un fallo no avanza y el siguiente pulso retoma el tramo',async()=>{
++      await lab.activar(false);await nadaEnCurso();
++      await lab.registrar(C,{...opciones,tiempo:'1s',cotejoTramo:1});
++      assert.match(await cron(`select command from cron.job where jobname='fin1-piloto-cotejo'`),/pulso_cotejo\('[^']+'::uuid, 30, 1\);$/);
++      await lento(3);await nuevoCiclo();
++      const t9=await ahora();await lab.activar(true);
++      await hasta('tramo 2 vencido por statement_timeout',`select exists (select 1 from cron.job_run_details d join cron.job j using (jobid)
++        where j.jobname='fin1-piloto-cotejo' and d.start_time > '${t9}' and d.status='failed' and d.return_message like '%statement timeout%')`,{db:'postgres'});
++      await lab.activar(false);await nadaEnCurso();
++      assert.equal(await tramos(t9),'1','el tramo fallido no deja pulso');
++      assert.equal(await sql(`select tramo || ':' || tramo_hasta from fin_private.estado_cotejo where comercio_id='${C}'`),`1:${ayer}`);
++      await sinLento();await lab.registrar(C,{...opciones,cotejoTramo:1});
++      const t10=await ahora();await lab.activar(true);
++      await cicloCompleto(t10);
++      assert.equal(await tramos(t9),'1,2,3','retoma el tramo 2 sin repetir ni saltar');
++      assert.equal(await referencia(),'0');
++    });
++
++    await t.test('cotejo por tramos con pg_cron real: la pausa no avanza y la reanudación sigue en el tramo pendiente',async()=>{
++      await lab.activar(false);await nadaEnCurso();
++      await lento(3);await nuevoCiclo();
++      const t11=await ahora();await lab.activar(true);
++      await hasta('tramo 2 en curso',`select coalesce((select tramo from fin_private.estado_cotejo where comercio_id='${C}'), 0) = 1
++        and exists (select 1 from pg_stat_activity where datname = current_database() and state <> 'idle' and query like '%pulso\\_cotejo%'
++                      and pid <> pg_backend_pid())`);
++      await lab.activar(false);await nadaEnCurso();
++      const avance=await sql(`select tramo from fin_private.estado_cotejo where comercio_id='${C}'`);
++      const pausa=await cron('select clock_timestamp()::text');
++      await esperar(4000);
++      assert.equal(await corridas(pausa),'0','se inició una ejecución durante la pausa');
++      assert.equal(await sql(`select tramo from fin_private.estado_cotejo where comercio_id='${C}'`),avance,'la pausa no avanza');
++      await sinLento();
++      const t12=await ahora();await lab.activar(true);
++      await cicloCompleto(t12);
++      assert.equal(await tramos(t11),'1,2,3','la reanudación sigue en el tramo pendiente');
++      assert.equal(await referencia(),'0');
++      await lab.activar(false);await nadaEnCurso();await lab.registrar(C,opciones);
++    });
++
+     await t.test('el segundo comercio permanece intacto',async()=>{
+       assert.equal(await huella(B),huellaB);
+       assert.equal(await sql(`select count(*) from fin_private.pulsos where comercio_id='${B}'`),'0');
+diff --git a/tools/fin/cron-candidato.sql b/tools/fin/cron-candidato.sql
+index 911df3d6867c18430d57ffc0b66c6ceff15a3626..55c11d7e38d79134f486009c7189aa9e707507c0 100644
+--- a/tools/fin/cron-candidato.sql
++++ b/tools/fin/cron-candidato.sql
+@@ -4,7 +4,9 @@
+ -- los mismos dos trabajos por nombre; no los duplica.
+ --
+ --   psql -d postgres -v comercio=<uuid> [-v activo=false] [-v lote_cron='*/5 * * * *']
+---        [-v cotejo_cron='2-59/5 * * * *'] [-v tiempo=240s]
++--        [-v cotejo_cron='2-59/5 * * * *'] [-v tiempo=240s] [-v cotejo_tramo=5]
++--
++-- cotejo_tramo (opcional): el cotejo recorre la ventana de 30 días en tramos de n días, uno por pulso.
+ --
+ -- La autorización del comercio (fin_private.trabajo_comercio) se registra en la base sintética;
+ -- tools/fin/cron-laboratorio.cjs hace las dos cosas y verifica la inicialización.
+@@ -29,6 +31,10 @@
+ \else
+   \set tiempo 240s
+ \endif
++\if :{?cotejo_tramo}
++\else
++  \set cotejo_tramo ''
++\endif
+ 
+ select current_database() = 'postgres' as fin_en_postgres \gset
+ \if :fin_en_postgres
+@@ -43,7 +49,8 @@ select cron.schedule_in_database('fin1-piloto-lote', :'lote_cron',
+   'fin_resumen_test_20261203', null, :activo) as lote_job;
+ 
+ select cron.schedule_in_database('fin1-piloto-cotejo', :'cotejo_cron',
+-  format('set statement_timeout = %L; select fin_private.pulso_cotejo(%L::uuid, 30);', :'tiempo', (:'comercio')::uuid),
++  format('set statement_timeout = %L; select fin_private.pulso_cotejo(%L::uuid, 30%s);', :'tiempo', (:'comercio')::uuid,
++         coalesce(', ' || nullif(:'cotejo_tramo', '')::integer, '')),
+   'fin_resumen_test_20261203', null, :activo) as cotejo_job;
+ 
+ select jobname, schedule, database, username, active, command
+diff --git a/tools/fin/cron-laboratorio.cjs b/tools/fin/cron-laboratorio.cjs
+index 0bde16beb01f42d98369deca5b2e6c4a214c5a6b..e911df66a550997ebea9a57550727ddc5aca3ce8 100644
+--- a/tools/fin/cron-laboratorio.cjs
++++ b/tools/fin/cron-laboratorio.cjs
+@@ -2,7 +2,7 @@
+ // FIN1: trabajos de pg_cron en el laboratorio de Docker. El destino queda fijo:
+ // contenedor supabase_db_micomercio-prueba-local, trabajos en `postgres`, ejecución en la base sintética.
+ //
+-//   node tools/fin/cron-laboratorio.cjs registrar <uuid> [--activo] [--lote-cron "..."] [--cotejo-cron "..."]
++//   node tools/fin/cron-laboratorio.cjs registrar <uuid> [--activo] [--lote-cron "..."] [--cotejo-cron "..."] [--cotejo-tramo 5]
+ //   node tools/fin/cron-laboratorio.cjs pausar | reanudar | estado | quitar
+ const {execFile}=require('node:child_process');
+ const fs=require('node:fs');
+@@ -36,6 +36,7 @@ async function registrar(comercio,opciones){
+   if(opciones.loteCron)vars.push(['lote_cron',opciones.loteCron]);
+   if(opciones.cotejoCron)vars.push(['cotejo_cron',opciones.cotejoCron]);
+   if(opciones.tiempo)vars.push(['tiempo',opciones.tiempo]);
++  if(opciones.cotejoTramo)vars.push(['cotejo_tramo',String(Number(opciones.cotejoTramo))]);
+   return psql('postgres',fs.readFileSync(path.join(__dirname,'cron-candidato.sql'),'utf8'),vars);
+ }
+ 
+@@ -69,6 +70,7 @@ async function main(){
+     else if(a==='--lote-cron')opciones.loteCron=resto[++i];
+     else if(a==='--cotejo-cron')opciones.cotejoCron=resto[++i];
+     else if(a==='--tiempo')opciones.tiempo=resto[++i];
++    else if(a==='--cotejo-tramo')opciones.cotejoTramo=resto[++i];
+     else if(!comercio)comercio=a;
+     else throw new Error('Argumento inesperado: '+a);
+   }

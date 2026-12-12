@@ -93,6 +93,10 @@ Plan: `docs/superpowers/plans/2026-12-07-fin1-disparador-produccion.md`. Todo en
 
 **Medición** (`tools/fin/medir-cron.cjs`; Docker local, orden de magnitud):
 
+> Alcance: esta medición siempre usó un comercio **habilitado**. Sirve como antecedente de carga, no como evidencia de que el interruptor `habilitado` bloquee un comercio deshabilitado; eso lo cubren las pruebas y la mutación "ignorar `habilitado`".
+>
+> Deriva del laboratorio encontrada el 08/12: el Docker no tenía exactamente `8addfeb`. Las funciones estaban instaladas desde la versión con CRLF y `fin_private.autorizado` conservaba la mutación sin `and t.habilitado` de este control causal. Se reinstaló `8addfeb` y la huella quedó en `353cb77a… funciones=21`, igual a aplicar el archivo de `8addfeb` dentro de una transacción revertida. La prueba 1 aplica el núcleo correcto, así que los resultados de esta sección siguen valiendo.
+
 Volumen: 5 comercios, 30 días con actividad que terminan hoy y 40.325 ventas. El piloto tiene 8.065 ventas, 1.344 recibos MP (129 en los últimos 3 días) y 235 ventas de hoy.
 
 | Medición | Resultado |
@@ -124,6 +128,119 @@ Lectura:
 **Estado final del laboratorio:**
 - Los trabajos `fin1-piloto-lote` (`*/5 * * * *`) y `fin1-piloto-cotejo` (`2-59/5 * * * *`) quedan registrados en `postgres`, con base `fin_resumen_test_20261203` y **desactivados**.
 - Los datos de prueba se borraron, así que no queda ningún comercio autorizado. Para volver a usarlos: `node tools/fin/cron-laboratorio.cjs registrar <uuid-inicializado>`.
+
+## Medición a cadencia real — 08 al 10/12/2026 (`8addfeb`, solo Docker)
+
+Herramienta: `tools/fin/medir-cadencia.cjs`. Datos sintéticos de `tools/fin/datos-medicion.cjs`.
+
+**Carga:**
+- 5 comercios con 30 días de actividad y recibos MP. El piloto tiene unas 8.700 ventas y 1.305 recibos.
+- Registrar venta = venta + pago en una transacción confirmada. Hay dos flujos continuos:
+  - unas 4,8 ventas por segundo en los otros 4 comercios;
+  - una venta cada 15 s en el piloto.
+- Los trabajos usan la cadencia del candidato: lote `*/5` y cotejo `2-59/5` con compuerta horaria.
+
+**Diseño:**
+- Las fases activas y pausadas se alternan bajo la misma carga. Cada ciclo de cotejo cae en una fase activa, y los trabajos se pausan entre S+31 y S+61 min.
+- Se inyectan huecos reales de orden de commit en días viejos, fuera de la ventana MP:
+  - tardío: confirmado después del cotejo;
+  - previo: confirmado justo antes del cotejo.
+- La huella SQL se verifica antes y después de cada corrida. La herramienta no arranca si no coincide con `8addfeb`.
+
+**Corridas:**
+- Dos corridas de 3 h 45 min con la carga idéntica y el orden invertido. Los p95 se comparan dentro de cada corrida antes de combinarlos.
+  - A: `pausado-primero` (P A P A P A P);
+  - B: `activo-primero` (A P A P A P A).
+- Antecedentes: dos corridas de 6 h se cortaron (el equipo se suspendió el 08/12 y se apagó el 09/12). Sus tablas `unlogged` perdieron la latencia en la primera. Ahora las tablas de medición son normales y `--informe` rearma una corrida cortada.
+
+### p95 general de Caja (criterio del plan: aumento ≤ 10 %)
+
+| Corrida | Ventas activo / pausado | p95 activo | p95 pausado | Aumento | Pares de fases consecutivas |
+|---|---|---|---|---|---|
+| A (pausado primero) | 30.237 / 35.188 | 10,70 ms | 10,44 ms | **+2,5 %** | −5,0 %, +21,3 %, +100,9 % |
+| B (activo primero) | 39.148 / 26.126 | 9,60 ms | 11,47 ms | **−16,3 %** | −8,9 %, −17,0 %, −2,9 % |
+| Combinado | 69.385 / 61.314 | 10,16 ms | 10,89 ms | **−6,7 %** | — |
+| Parcial del 09/12 (antecedente) | 14.579 / 17.391 | 11,97 ms | 11,98 ms | −0,1 % | +1,8 %, −2,8 % |
+
+**Decisión:** las dos corridas quedan por debajo del 10 % y el combinado también. Con la cadencia propuesta no se confirma impacto en el p95 general de Caja, así que **no se justifica pasar al cotejo por tramos de 5 días**.
+
+Lectura del ruido:
+- Los pares individuales no son confiables. En Docker sobre Windows la latencia alterna, por períodos de varios minutos, entre dos regímenes:
+  - rápido: cerca del 1 % de las ventas tarda más de 5 ms;
+  - lento: entre el 25 % y el 60 % tarda más de 5 ms.
+- El p95 de una fase de 30 min depende de cuánto tiempo pasó en el régimen lento (fases pausadas con 4,9 a 12,2 ms).
+- No se ve una relación consistente entre el régimen lento y los trabajos (minutos con 15 % o más de ventas sobre 5 ms):
+  - corrida A: 49 de 104 minutos activos (47 %) y 46 de 121 pausados (38 %);
+  - corrida B: 44 de 135 activos (33 %) y 55 de 90 pausados (61 %).
+- La causa del régimen lento no quedó identificada. Muestreo cada 15 s, solo en B:
+  - no hubo autovacuum en ninguna muestra;
+  - los checkpoints (cada 5 min) aparecen igual en minutos lentos y rápidos (20 contra 17);
+  - la CPU del equipo promedió 6,9 % en los minutos lentos y 6,6 % en los rápidos.
+- También el p50 cambia de signo entre corridas (+9 % en A, −8 % en B), compatible con deriva del entorno.
+- Con este ruido, el resultado alcanza para mantener el cotejo completo como candidato, pero no para fijar el impacto con precisión ni para trasladarlo a producción.
+
+### Ventas que coincidieron con un pulso (muestras chicas: sin conclusiones de p99)
+
+**Con un cotejo:** 76 ventas en 7 cotejos de 1,9 a 2,5 s.
+- A: 32 ventas, de 1,3 a 4,1 ms.
+- B: 44 ventas:
+  - 42 de 1,3 a 5,8 ms;
+  - 2 de 32,6 y 51,7 ms, durante el primer cotejo (que repara el día de hoy tras `cargar_historia`) y en un minuto de régimen lento.
+
+**Con una tanda de lote:** 53 ventas, contra unos 69.000 registros activos.
+- A: 23 ventas, p50 6,8 ms y máximo 195 ms.
+- B: 30 ventas, p50 13,0 ms y máximo 228 ms.
+- La tanda dura unos 170 ms y FIN1 no toma locks sobre las tablas de Caja. Parece competencia por CPU o disco en el contenedor. Afecta a cerca del 0,08 % de las ventas y no mueve el p95 general.
+
+### Huecos y atraso
+
+| Corrida | Tardío (confirmado tras el cotejo) | Previo (confirmado antes del cotejo) |
+|---|---|---|
+| A | 57 y 57 min; el tercero quedó para el cierre (la corrida terminó antes del cotejo siguiente) | 2 y 2 min |
+| B | 57, 57 y 57 min | 2, 2 y 2 min |
+| 08/12 (cortada) | 57 y 57 min | 2 y 2 min |
+
+- **Máximo observado: 57 min**, con los pulsos corriendo. Depende de dónde se inyectaron los huecos (confirmados unos 8 min después de un cotejo); no es una cota.
+- **Espera nominal que permite la cadencia: unos 65 min**, para un hueco confirmado justo después de que un cotejo leyó ese día. La compuerta cuenta una hora desde el final del cotejo anterior y el turno siguiente cae 5 min más tarde.
+  - A esa espera se puede sumar el tiempo de ejecución del cotejo (unos 2 s en esta medición) y los reintentos: cada pulso que falla, vence o devuelve `ocupado` agrega al menos otro turno de 5 min.
+  - Con los trabajos pausados o el equipo apagado no hay cota.
+- Los valores de 272 y 742 min de las corridas cortadas cubren los lapsos sin pulsos (equipo suspendido o apagado) y no se cuentan.
+- Atraso de la tanda: p50 de unos 142 s y máximo de 300 s en las dos corridas (antes de la siguiente ranura de 5 min).
+- Cada cotejo repara además el día de hoy si la tanda todavía no alcanzó las ventas recientes. Es esperable y queda en la bitácora.
+- **Cierre de cada corrida:** 0 diferencias contra la referencia independiente y 0 duplicados. En A, el cotejo de cierre reparó antes el hueco que había quedado pendiente (03/12); en B no hubo nada que reparar.
+
+### Cambio de día operativo
+
+No cayó dentro de las corridas A y B (02:09 a 09:38). Evidencia:
+- **Con carga, corrida del 07–08/12:**
+  - el cotejo de las 23:02 cubrió del 08/11 al 07/12, y el de las 00:07 movió la ventana al 09/11–08/12;
+  - la tanda de las 00:05 procesó 278 filas de 3 días;
+  - al cierre: 0 diferencias contra la referencia, 0 días distintos en el cotejo y 0 duplicados;
+  - la latencia de Caja de esa corrida se perdió por la tabla `unlogged`.
+- **Sin carga, 09–10/12:** el cotejo de las 23:52 cubrió del 10/11 al 09/12 y el de las 00:57 del 11/11 al 10/12.
+- No se midió la latencia de Caja durante el cruce. Si hace falta, se puede medir aparte con una corrida corta alrededor de medianoche.
+
+### Variante por tramos de 5 días (fuera del candidato, guardada como parche)
+
+El candidato es el cotejo completo: `FIN1-RESUMEN-PROYECCION.sql` y `tools/fin/cron-candidato.sql` son idénticos a los de `8addfeb`.
+
+La variante está en `tools/fin/parches/fin1-cotejo-tramos-8addfeb.patch`, con su SQL, las opciones del laboratorio y sus pruebas:
+- **Base:** `8addfeb91af05a898ac0db148b481bb998416f17`.
+- **Aplicar:** `git apply tools/fin/parches/fin1-cotejo-tramos-8addfeb.patch`. También aplica sobre esta rama, que suma las herramientas de medición y la corrección de la prueba de pausa.
+- `medir-cadencia.cjs --variante tramos` no arranca si el parche no está aplicado e instalado.
+- Sobre `8addfeb` sin más, la prueba de pausa conserva la carrera que la rama corrige y puede fallar de forma intermitente.
+
+Diseño:
+- `cotejo_periodico(comercio, 30, tramo)` reparte la cobertura de 30 días en pulsos, del tramo más nuevo al más viejo.
+- El avance se guarda en la misma transacción que la reparación. Ante un fallo, un timeout o una pausa, el pulso siguiente retoma el tramo pendiente.
+
+Validación en Docker:
+- `supabase/tests/fin/cron.sql` y `tests/fin-cron-sql.test.cjs` con pg_cron real: fallo, pausa y retoma, e igualdad al centavo con la pasada completa;
+- 7 mutaciones detectadas;
+- suite 834/834 antes de separarla;
+- ya como parche aplicado a `8addfeb` (10/12): 17/17 pruebas FIN. Después Docker volvió a `8addfeb`, con la huella `353cb77a…` verificada.
+
+No se midió a cadencia real porque el impacto de la pasada completa no lo justificó.
 
 ## Verificación
 
@@ -205,7 +322,8 @@ Lectura:
 
 - 03/12: 756 pruebas, 0 fallas (las 3 de peso se corrieron aparte);
 - 07/12, con el cotejo periódico: 757/757, sin omisiones;
-- 07/12, después de integrar `main` y agregar el disparador pg_cron: **832/832**, sin omisiones. `tools/verificar-integridad.cjs` da "Integridad correcta: 50 archivos" y los dos trabajos quedan desactivados.
+- 07/12, después de integrar `main` y agregar el disparador pg_cron: **832/832**, sin omisiones. `tools/verificar-integridad.cjs` da "Integridad correcta: 50 archivos" y los dos trabajos quedan desactivados;
+- 10/12, con las herramientas de medición y la corrección de la prueba de pausa, sin la variante por tramos: **832/832**, sin omisiones, e integridad correcta.
 
 ### Verificado en el entorno público
 
@@ -214,8 +332,8 @@ Nada: no corresponde en esta etapa.
 ## Pendiente antes de producción (cada paso con autorización)
 
 1. Disparador elegido para ensayar: pg_cron directo, con la sección 1 del plan hecha en Docker. Falta lo siguiente:
-   - acotar el costo del cotejo de 30 días, que tarda unos 2,3 s y bajo estrés duplica el p95 de Caja;
-   - el preflight de producción en solo lectura (sección 2).
+   - ~~acotar el costo del cotejo de 30 días~~: a la cadencia real (10/12) el p95 general de Caja quedó en +2,5 % y −16,3 % según el orden de las fases (−6,7 % combinado), dentro del 10 %. No hace falta repartirlo en tramos;
+   - el preflight de producción en solo lectura (sección 2), con autorización aparte.
 
    `cron-candidato.sql` sigue fijo en la base sintética.
 2. Resolver la marca de `mp_private.receipts`.

@@ -195,10 +195,11 @@ test('FIN1 con pg_cron real: base sintética, huecos, colisiones, timeout y paus
     // en la base sigue y confirma su transacción. Lo en curso se comprueba en pg_stat_activity.
     await t.test('pausa con una tanda en curso: no inicia nuevas, la en curso termina entera y la reanudación no duplica',async()=>{
       await lento(3);
-      await sql(venta(C,7.07));
+      // t7 antes de la venta: la tanda que la toma empieza después y queda dentro de la ventana observada.
       const t7=await ahora();
-      await hasta('tanda en curso',`select exists (select 1 from cron.job_run_details d join cron.job j using (jobid)
-        where j.jobname='fin1-piloto-lote' and d.start_time > '${t7}' and d.status='running')`,{db:'postgres'});
+      await sql(venta(C,7.07));
+      await hasta('tanda en curso',`select exists (select 1 from pg_stat_activity where datname = current_database()
+        and pid <> pg_backend_pid() and state = 'active' and query like '%pulso\\_lote%' and clock_timestamp() - query_start > interval '1 s')`);
       const respuesta=await lab.activar(false);
       assert.match(respuesta,/ejecuciones en curso: [1-9]/,'la pausa debe informar el proceso que sigue en la base');
       const pausa=await cron('select clock_timestamp()::text');
@@ -209,7 +210,8 @@ test('FIN1 con pg_cron real: base sintética, huecos, colisiones, timeout y paus
       assert.equal(await cron(`select string_agg(distinct d.return_message, ',') from cron.job_run_details d join cron.job j using (jobid)
         where j.jobname='fin1-piloto-lote' and d.start_time > '${t7}' and d.start_time < '${pausa}' and d.status <> 'succeeded'`),'job canceled');
       // Pese a 'job canceled', la tanda confirmó completa: pulso registrado y venta 7.07 proyectada.
-      assert.equal(await sql(`select count(*) from fin_private.pulsos where comercio_id='${C}' and trabajo='lote' and estado='al_dia' and inicio_at > '${t7}'`),'1');
+      assert.equal(await sql(`select count(*) from fin_private.pulsos where comercio_id='${C}' and trabajo='lote' and estado='al_dia'
+        and inicio_at > '${t7}' and (resultado->>'filas')::int > 0`),'1');
       assert.equal(await tickets(),'7');
       assert.equal(await sql(`select string_agg(campo || ':' || (referencia - proyeccion), ',' order by campo)
         from fin_private.comparar_referencia('${C}','${ayer}','${ayer}')`),'cobrado_ventas:8.08,tickets:1,vendido:8.08','solo falta la venta de la pausa');

@@ -12,11 +12,11 @@ const sintetica='fin_resumen_test_20261203';
 const nombres=['fin1-piloto-lote','fin1-piloto-cotejo'];
 const uuid=/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 
-function psql(db,query,vars=[]){
+function psql(db,query,vars=[],timeout=60000){
   return new Promise((resolve,reject)=>{
     const args=['exec','-i',container,'psql','-X','-q','-tA','-v','ON_ERROR_STOP=1','-U','postgres','-d',db];
     for(const [k,v] of vars)args.push('-v',`${k}=${v}`);
-    const c=execFile('docker',args,{maxBuffer:4*1024*1024,timeout:60000},(e,out,err)=>e?reject(new Error((err||e.message).trim())):resolve(out.trim()));
+    const c=execFile('docker',args,{maxBuffer:16*1024*1024,timeout},(e,out,err)=>e?reject(new Error((err||e.message).trim())):resolve(out.trim()));
     c.stdin.end(query);
   });
 }
