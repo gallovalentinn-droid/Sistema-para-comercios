@@ -71,8 +71,8 @@ test('el contrato V4 transmite y proyecta la identidad estructurada del comproba
 test('el aviso de actualización reconoce al candidato desde REV111 y REV112',()=>{
   vm.runInContext(bloque('f62RevisionNueva','f62PuedeActualizar'),ctx);
   const sw=fs.readFileSync(path.join(__dirname,'../beta/sw.js'),'utf8');
-  assert.equal(ctx.f62RevisionNueva(sw,111),113);
-  assert.equal(ctx.f62RevisionNueva(sw,112),113);
+  assert.equal(ctx.f62RevisionNueva(sw,111),115);
+  assert.equal(ctx.f62RevisionNueva(sw,112),115);
 });
 
 test('la proyección conserva la identidad canónica sin volver a quitar palabras',()=>{
