@@ -1,10 +1,10 @@
 # REV115 (candidato): escaneo y memoria por CUIT en el lector de facturas
 
-Cuarta entrega (r4), para revisión independiente. **No está publicado.** No hubo push, migraciones, escrituras en producción ni llamadas a IA.
+Quinta entrega (r5), para revisión independiente. **No está publicado.** No hubo push, migraciones, escrituras en producción ni llamadas a IA.
 
 - Rama: `claude/lector-ean-cuit`
 - Base: `623ca9e1196d646cc6b8a50207210cd087282aa5` (REV113), igual a `origin/main` al 2026-12-13
-- Identidad: `packageRevision: 115`, edición `2026-12-13-rev115-lector-ean-cuit-r4`, caché `…rev115-r4`
+- Identidad: `packageRevision: 115`, edición `2026-12-13-rev115-lector-ean-cuit-r5`, caché `…rev115-r5`
 
 | Commit | Contenido |
 |---|---|
@@ -25,10 +25,58 @@ Cuarta entrega (r4), para revisión independiente. **No está publicado.** No hu
 | `42d63b8` | Cuarta entrega: pruebas, antes de corregir |
 | `48449c7` | R5: asociaciones heredadas |
 | `3e02773` | Identidad r4, service worker y manifiesto |
+| `784b3b0` | Informe de la cuarta entrega |
+| `409b398` | Quinta entrega: pruebas, antes de corregir |
+| `a38ef8f` | R6: alcance de las excepciones |
+| `c94e6f0` | Identidad r5, service worker y manifiesto |
 
 El manifiesto queda alineado solo en los commits de identidad: los intermedios no se publican sueltos.
 
 Se usó 115 porque 114 está reservado por el candidato de identidad de maestros, que parte de la misma base. El que se publique segundo debe rehacerse sobre el otro y regenerar el manifiesto.
+
+## Quinta entrega
+
+### R6. Alcance de las excepciones confirmadas
+
+Una excepción es la decisión de mantener un producto aunque la factura diga otra cosa. Confirmado: 2 de las 6 pruebas de Codex fallaban sobre `784b3b0` y ahora pasan las 6. No se agregaron reglas de reconocimiento.
+
+**Causa.** La fila era `ok:<texto>`, sin el código. Valía para cualquier artículo del proveedor con esa descripción.
+
+**Ahora** la fila es `ok:<código>:<texto>`, dentro del mismo comercio y proveedor, y guarda el producto. Ejemplo: `ok:cod:1045:agua norte sin gas 500 ml`. Si la factura no trae código, queda `ok::<texto>`.
+
+| Situación | Resultado |
+|---|---|
+| Mismo código, texto y producto | Automático |
+| Mismo texto, código desconocido | Pregunta |
+| Mismo texto, otro código ya confirmado | Usa el producto de ese código si la factura lo describe, o si tiene su propia excepción |
+| Había código y ahora no, o al revés | Pregunta |
+| Otra medida, o cambia la cantidad por caja | Pregunta por el producto o por el stock, como antes |
+| El código pasa a otro producto | La excepción anterior no vale |
+| Otro proveedor u otro comercio | No se comparte |
+
+Al limitar el alcance aparecieron dos casos más, también corregidos:
+
+1. **Dos códigos con el mismo texto.** La memoria guarda un solo producto por texto, así que 1045 y 9988 se habrían pisado y preguntado en cada compra. Ahora cada código conserva el suyo. Solo se aplica si hay una excepción de por medio: en el resto, código y texto de productos distintos siguen preguntando.
+2. **Excepción corregida que revivía.** Sin código en la factura, una excepción ya corregida volvía a valer si después otro código aceptaba la misma. Al corregir, ahora se reemplaza.
+
+**Límites de la tabla.** La clave admite 220 caracteres. Si no entra, no se recorta, para no confundir dos artículos: se vuelve a preguntar en cada compra y la sincronización sigue funcionando. El código ocupa hasta 40 caracteres, así que solo afecta a descripciones muy largas.
+
+Las filas `ok:<texto>` de r4 no se usan. Esa versión nunca se publicó.
+
+### Guardado en PostgreSQL
+
+Docker estaba apagado. Se usó un PostgreSQL 18.4 portátil y local, con `tests/sql-lector-memoria-rev115.cjs`. Ejecuta la sincronización del HTML contra la tabla, las restricciones, el trigger y los permisos de `REV71-ALIAS-FACTURA.sql` y `REV84-LECTOR-MEMORIA.sql`. Con y sin CUIT:
+
+- La excepción se guarda y otro equipo la recupera. Otro código, o ninguno, pregunta.
+- Dos códigos con el mismo texto conservan cada uno su producto.
+- Una clave de 220 caracteres entra. Una de 221 la rechaza la base, y la app no la envía.
+- El otro comercio no recibe nada. Una persona ajena no lee, y sin permiso no se escribe.
+
+La misma prueba falla con r4. No pasa por la API de Supabase ni por su versión de PostgreSQL: eso sigue sin validar.
+
+### Medición de R6
+
+Las mediciones de R3 y R5 se repitieron y dan igual que en r4, incluidos los 95 de 95 textos confirmados y los 82 de 95 nuevos.
 
 ## Cuarta entrega
 
@@ -55,7 +103,7 @@ Las medidas distintas ya se preguntaban. Ahora también se muestra lo recordado.
 
 Si un texto solo abrevia, omite o agrega, se sigue eligiendo solo: «ARTICULO VARIOS», «SPEED UNL 473 X6».
 
-**La decisión se recuerda.** Si la persona corrige, la asociación cambia al confirmar la compra. Si mantiene el producto anterior, se guarda una fila `ok:<texto>` en la misma tabla y no se le vuelve a preguntar por ese texto. No hace falta migración: respeta las restricciones actuales, y las versiones anteriores ignoran esa fila. Deja de valer si el texto pasa a otro producto.
+**La decisión se recuerda.** Si la persona corrige, la asociación cambia al confirmar la compra. Si mantiene el producto anterior, se guarda una fila más en la misma tabla y no se le vuelve a preguntar por ese artículo (alcance corregido en R6). No hace falta migración: respeta las restricciones actuales, y las versiones anteriores ignoran esa fila. Deja de valer si el texto pasa a otro producto.
 
 **Segundo camino corregido.** Un texto guardado por error también servía para avalar otra redacción: «AGUA NORTE S/GAS 500CC» se aceptaba como «con gas» porque antes se había guardado «SIN GAS 500 ML». Esos textos ya no cuentan como evidencia.
 
@@ -234,11 +282,13 @@ Al confirmar la compra se guarda bajo el CUIT, como ya ocurría. No se migra, mo
 
 **Verificado localmente**
 
-- Suite completa: 1.145 pruebas, 1.139 pasan, 0 fallan, 6 omitidas.
-- Pruebas de Codex, con los archivos sin cambios: 16 de 16 en `lector-memoria-heredada` (en r3 fallaban 6), 27 de 27 en `lector-codigo-confirmado` y 5 de 5 en `lector-rev115-regresion`.
+- Suite completa: 1.173 pruebas, 1.167 pasan, 0 fallan, 6 omitidas.
+- Pruebas de Codex, con los archivos sin cambios: 6 de 6 en `lector-alcance-confirmacion` (en r4 fallaban 2), 16 de 16 en `lector-memoria-heredada`, 27 de 27 en `lector-codigo-confirmado` y 5 de 5 en `lector-rev115-regresion`.
+- `lector-alcance-excepcion` agrega 22 casos; 12 fallaban antes de corregir.
+- Guardado de las excepciones en PostgreSQL local (ver R6).
 - `lector-asociacion-heredada` agrega 65 casos; 61 fallaban antes de corregir.
 - `lector-codigo-conocido` agrega 58 casos; 35 fallaban antes de corregir.
-- Navegador a 1366, 768 y 390 px: pasan el escaneo, la memoria por CUIT y el recorrido nuevo `browser-lector-codigo-conocido.cjs`. Este último se hace con y sin CUIT, hasta confirmar la compra, y controla stock, costo, cantidad por caja, escaneo, alta desde la diferencia y asociaciones heredadas, tanto corregidas como mantenidas.
+- Navegador a 1366, 768 y 390 px: pasan el escaneo, la memoria por CUIT y el recorrido nuevo `browser-lector-codigo-conocido.cjs`. Este último se hace con y sin CUIT, hasta confirmar la compra, y controla stock, costo, cantidad por caja, escaneo, alta desde la diferencia y asociaciones heredadas, tanto corregidas como mantenidas, y con otro código o sin código.
 - Otros diez recorridos de navegador, del lector y de pantallas relacionadas, pasan.
 - El bloque del emparejador es idéntico al de la base, así que su precisión no cambia.
 
@@ -246,6 +296,7 @@ Al confirmar la compra se guarda bajo el CUIT, como ya ocurría. No se migra, mo
 
 **Pruebas existentes modificadas**
 
+- `lector-asociacion-heredada` (propia, de r4): la clave esperada ahora incluye el código.
 - `lector-memoria-contradicciones`: un caso espera el motivo `asociacion` en lugar de `lectura`.
 - `beta-lector-emparejador-rev70`, `lector-memoria-nombre-anterior` y `lector-tamano-variable`: un caso en cada una daba por bueno un código con cualquier descripción, o esperaba el aviso anterior. Ahora exigen que pregunte y ofrezca lo recordado.
 - `lector-memoria-nombre-anterior`: la medida contradictoria ahora se informa con el motivo `presentacion`; la fila sigue pendiente.
@@ -255,8 +306,9 @@ Al confirmar la compra se guarda bajo el CUIT, como ya ocurría. No se migra, mo
 
 **No probado**
 
-- Seis pruebas SQL que necesitan Docker, que estaba apagado. Esta entrega no toca SQL.
+- Seis pruebas SQL que necesitan Docker, que estaba apagado. Esta entrega no cambia SQL.
 - Lector de códigos físico y teléfono real: se simularon teclado y tamaño de pantalla.
+- Excepciones contra Supabase: se probaron en PostgreSQL local.
 - Beta pública: corresponde después de publicar.
 - Facturas reales con IA.
 
@@ -275,7 +327,8 @@ Al confirmar la compra se guarda bajo el CUIT, como ya ocurría. No se migra, mo
 ## Para revisar con más atención
 
 - `rev115ContradiccionExplicita`: qué contradice a un texto ya confirmado.
-- `rev70RecordarRevision`: la fila `ok:` que guarda la decisión.
+- `rev115ClaveRevisado` y `rev70RecordarRevision`: alcance y guardado de cada excepción.
+- `rev70BuscarEnMemoria`: cuándo decide el código si el texto apunta a otro producto.
 - `REV115_OMISIBLES`: la lista de palabras que se pueden omitir.
 - `rev115ContradiceDescripcion` y `rev115Rasgos`: qué cuenta como diferencia.
 - `proveedorConOtroCuitEnCompras`: el criterio para compras anteriores sin CUIT.
@@ -287,8 +340,9 @@ Al confirmar la compra se guarda bajo el CUIT, como ya ocurría. No se migra, mo
 
 - **Antes de publicar:** no integrar la rama.
 - **Solo el escaneo:** `git revert 1439aaf`.
-- **Solo la cuarta entrega:** `git revert --no-commit 48449c7 42d63b8`. Las filas `ok:` que se hayan guardado quedan sin uso.
-- **Toda la memoria:** `git revert --no-commit 48449c7 42d63b8 8d5e232 bb93acc 0aa918d b03cb76 bca35d6 b79f592 b4107bd`.
-- Después de cualquiera de las tres, `node tools/actualizar-integridad.cjs`. Se probaron por separado: sin conflictos y con las pruebas del lector aprobadas.
+- **Solo la quinta entrega:** `git revert --no-commit a38ef8f 409b398`. Vuelve el problema de R6.
+- **Cuarta y quinta:** `git revert --no-commit a38ef8f 409b398 48449c7 42d63b8`. Las filas `ok:` que se hayan guardado quedan sin uso.
+- **Toda la memoria:** `git revert --no-commit a38ef8f 409b398 48449c7 42d63b8 8d5e232 bb93acc 0aa918d b03cb76 bca35d6 b79f592 b4107bd`.
+- Después de cualquiera de las cuatro, `node tools/actualizar-integridad.cjs`. Se probaron por separado: sin conflictos y con las pruebas del lector aprobadas.
 - **Ya publicado:** publicar la reversión con un número de revisión mayor, para que los equipos actualicen la caché.
 - No hay datos que revertir. Lo confirmado mientras tanto queda guardado en la tabla de siempre.
