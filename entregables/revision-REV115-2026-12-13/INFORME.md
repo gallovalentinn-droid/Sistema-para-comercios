@@ -1,10 +1,10 @@
 # REV115 (candidato): escaneo y memoria por CUIT en el lector de facturas
 
-Segunda entrega (r2), para revisión independiente. **No está publicado.** No hubo push, migraciones, escrituras en producción ni llamadas a IA.
+Tercera entrega (r3), para revisión independiente. **No está publicado.** No hubo push, migraciones, escrituras en producción ni llamadas a IA.
 
 - Rama: `claude/lector-ean-cuit`
 - Base: `623ca9e1196d646cc6b8a50207210cd087282aa5` (REV113), igual a `origin/main` al 2026-12-13
-- Identidad: `packageRevision: 115`, edición `2026-12-13-rev115-lector-ean-cuit-r2`, caché `…rev115-r2`
+- Identidad: `packageRevision: 115`, edición `2026-12-13-rev115-lector-ean-cuit-r3`, caché `…rev115-r3`
 
 | Commit | Contenido |
 |---|---|
@@ -16,10 +16,79 @@ Segunda entrega (r2), para revisión independiente. **No está publicado.** No h
 | `bca35d6` | R1: contradicciones entre variantes |
 | `b03cb76` | R2: proveedores con la misma clave |
 | `46057f6` | Identidad r2, service worker y manifiesto |
+| `0f02915` | Informe de la segunda entrega |
+| `0aa918d` | Tercera entrega: pruebas, antes de corregir |
+| `bb93acc` | R3: códigos ya confirmados |
+| `8d5e232` | R4: escrituras equivalentes |
+| `abc7ab1` | Identidad r3, service worker y manifiesto |
 
 El manifiesto queda alineado solo en los commits de identidad: los intermedios no se publican sueltos.
 
 Se usó 115 porque 114 está reservado por el candidato de identidad de maestros, que parte de la misma base. El que se publique segundo debe rehacerse sobre el otro y regenerar el manifiesto.
+
+## Tercera entrega
+
+El escaneo y el bloque del emparejador no cambiaron.
+
+### R3. Códigos ya confirmados
+
+Hay una sola regla para los tres caminos: código confirmado bajo el CUIT, código guardado por nombre en facturas sin CUIT y transición de nombre a CUIT.
+
+**Un código conocido decide solo mientras la factura describa al producto recordado.**
+
+| Situación | Resultado |
+|---|---|
+| Mismo código y texto ya confirmado | Automático |
+| Abreviatura, otro orden o unidad equivalente | Automático |
+| Otro sabor, marca, tamaño, talle, dosis o atado | Pregunta |
+| Variante que todavía no está en el catálogo | Pregunta; se puede buscar, escanear o crear |
+| Código y texto confirmados para productos distintos | Pregunta |
+| Otra cantidad por caja | Conserva el producto y pregunta cómo contar el stock |
+
+Al preguntar no se hereda el bulto, y la asociación cambia recién al confirmar la compra. Las compras anteriores no se tocan.
+
+Decisiones para revisar:
+
+1. **Texto guardado por error.** Las versiones anteriores, al elegir mal, también guardaban el texto de la variante nueva bajo el producto viejo. Por eso un texto idéntico pregunta en un único caso: cuando no describe al producto recordado y nombra por completo a otro del catálogo. Si ese otro producto no está cargado, no se puede detectar.
+2. **Cantidad por caja.** Antes, si cambiaba de 6 a 12, el stock podía calcularse solo aunque la persona contara por pack. Ahora se confirma. En la segunda entrega, además, se perdía el producto elegido.
+3. **Productos por kilo.** El peso de cada envase puede variar sin que se pregunte por el producto.
+4. **Facturas sin CUIT.** Si ese nombre ya compró con dos CUIT distintos, deben coincidir código, texto y producto.
+5. **Palabras pegadas.** La segunda entrega aceptaba «COCACOLAZERO» como abreviatura de «Coca». Se cerró antes de ampliar el reconocimiento.
+
+### R4. Los 28 casos que preguntaban
+
+Se recuperaron 15 y quedan 13. En 24 de los 28, la lectura hecha sin la memoria llegaba por su cuenta al mismo producto.
+
+| Causa | Casos | Recuperados | Qué se hizo |
+|---|---:|---:|---|
+| Envase o rubro que el catálogo agrega: «Lata», «Botella», «Cigarrillo», «Snack» | 7 | 7 | Se puede omitir si la lectura sin memoria coincide |
+| Variante básica omitida: «Original», «Clásico» | 4 | 4 | Igual. «CHEETOS QUESO» omitía además «Snack» |
+| Abreviatura o escritura: TTO, DDL, LA SERENISIMA, «al» | 4 | 4 | Equivalencias exactas |
+| Abreviatura ambigua: CC, L.FINO, V.MANAOS | 3 | 0 | Una inicial puede ser otra palabra; el tercero agrega «S/GAS», que el catálogo no dice |
+| Palabra comercial de más o de menos: UNLIMITED (2), PREMIUM, CELESTE, ULTRA REFINADA, CONCENTRADO, APERITIVO | 7 | 0 | Pueden separar productos |
+| Información insuficiente: falta «70gr» o «x20» | 2 | 0 | El dato puede cambiar el producto |
+| Ambigüedad real: RET (retornable) | 1 | 0 | Puede ser otra presentación |
+
+
+Ninguno de los 28 era por orden ni por unidades equivalentes: eso ya se reconocía. Los que quedan preguntan una vez; después de confirmar, el mismo texto es automático.
+
+### Comparación de versiones
+
+Se recordó cada producto con un código y se leyó otra descripción con ese código, usando los 94 nombres y 95 textos de `evaluacion-emparejador-REV77`. «Mal elegidas» son combinaciones distintas.
+
+| | REV113 | r2 | r3 |
+|---|---:|---:|---:|
+| **Código bajo CUIT, o por nombre sin CUIT** (dan igual) | | | |
+| Pares de nombres mal elegidos | 5.394 | 5.394 | 0 |
+| Textos de otro producto mal elegidos | 6.817 | 6.817 | 0 |
+| Descripciones correctas automáticas | 95 de 95 | 95 de 95 | 82 de 95 |
+| **Transición de nombre a CUIT** | | | |
+| Pares de nombres mal elegidos | 3 | 0 | 0 |
+| Textos de otro producto mal elegidos | 3 | 0 | 0 |
+| Descripciones correctas automáticas | 91 de 95 | 67 de 95 | 82 de 95 |
+| **Texto ya confirmado, en los tres caminos** | 95 de 95 | 95 de 95 | 95 de 95 |
+
+Los 95 de 95 anteriores no eran precisión: el código elegía siempre, sin mirar la descripción. El cruce es exhaustivo y artificial, así que esas cantidades no representan la frecuencia real de errores.
 
 ## Segunda entrega: respuesta a la revisión de Codex
 
@@ -64,10 +133,6 @@ Se recordó cada producto con un código y se leyó una factura con ese mismo c�
 | Textos correctos reconocidos sin preguntar | 94 de 95 | 67 de 95 |
 
 El costo son 28 preguntas más sobre 95. Es el caso menos favorable: la memoria solo conocía el nombre del producto. Si el texto de la factura se repite, coincide exacto y no pregunta por la descripción.
-
-### Encontrado, no corregido: el mismo problema con lo ya guardado bajo el CUIT
-
-Si un código ya está confirmado bajo el CUIT y el proveedor lo reutiliza para otra variante, el lector elige la anterior sin preguntar. Pasa en los cuatro pares de Codex, y también en las facturas sin CUIT cuando el código está guardado por nombre. **Ya ocurre en la base `623ca9e`**; esta rama no lo agrega. No se cambió porque el pedido era mantener esa prioridad.
 
 ## Corrección 1: escaneo
 
@@ -116,16 +181,18 @@ Al confirmar la compra se guarda bajo el CUIT, como ya ocurría. No se migra, mo
 
 **Verificado localmente**
 
-- Suite completa: 979 pruebas, 973 pasan, 0 fallan, 6 omitidas.
-- Navegador a 1366, 768 y 390 px: `browser-lector-escaneo-ean.cjs` y `browser-lector-memoria-cuit.cjs` pasan. El segundo ahora recorre el cambio de variante y «La Estrella» / «Estrella».
+- Suite completa: 1.064 pruebas, 1.058 pasan, 0 fallan, 6 omitidas.
+- Pruebas de Codex: 27 de 27 en `lector-codigo-confirmado` (en r2 fallaban 16) y 5 de 5 en `lector-rev115-regresion`, con los archivos sin cambios.
+- `lector-codigo-conocido` agrega 58 casos; 35 fallaban antes de corregir.
+- Navegador a 1366, 768 y 390 px: pasan el escaneo, la memoria por CUIT y el recorrido nuevo `browser-lector-codigo-conocido.cjs`. Este último se hace con y sin CUIT, hasta confirmar la compra, y controla stock, costo, cantidad por caja, escaneo y alta desde la diferencia.
 - Otros diez recorridos de navegador, del lector y de pantallas relacionadas, pasan.
-- `lector-rev115-regresion` es el archivo de Codex sin cambios. `lector-memoria-contradicciones` agrega 37 casos: 35 fallaban antes de corregir. Los otros dos controlan que se mantengan las abreviaturas y la prioridad del CUIT.
 - El bloque del emparejador es idéntico al de la base, así que su precisión no cambia.
 
-**Ocho pruebas de navegador fallan, también en la base.** Buscan controles de la tabla que el rediseño ocultó: `auditoria-r3-rev84`, `auditoria-rev84`, `bultos-codigos`, `cifras-rev96`, `costos-rev84`, `presentacion-rev86`, `recuperacion`, `revision-rev84`. Se repitieron en ambas versiones con esa tabla visible: cinco pasan completas, y `cifras-rev96`, `costos-rev84` y `recuperacion` se cortan en el mismo punto en las dos. No se corrigieron.
+**Ocho pruebas de navegador fallan, también en la base.** Buscan controles de la tabla que el rediseño ocultó: `auditoria-r3-rev84`, `auditoria-rev84`, `bultos-codigos`, `cifras-rev96`, `costos-rev84`, `presentacion-rev86`, `recuperacion`, `revision-rev84`. Se repitieron en ambas versiones con esa tabla visible: cinco pasan completas, y `cifras-rev96`, `costos-rev84` y `recuperacion` se cortan en la misma línea en las dos. No se corrigieron.
 
 **Pruebas existentes modificadas**
 
+- `beta-lector-emparejador-rev70`, `lector-memoria-nombre-anterior` y `lector-tamano-variable`: un caso en cada una daba por bueno un código con cualquier descripción, o esperaba el aviso anterior. Ahora exigen que pregunte y ofrezca lo recordado.
 - `lector-memoria-nombre-anterior`: la medida contradictoria ahora se informa con el motivo `presentacion`; la fila sigue pendiente.
 - Siete archivos: número de revisión 113 → 115.
 - `beta-lector-emparejador-rev70`: la expresión que fija la llamada admite un argumento más.
@@ -142,24 +209,28 @@ Al confirmar la compra se guarda bajo el CUIT, como ya ocurría. No se migra, mo
 
 1. **CUIT ilegible después de guardar por CUIT.** Si la próxima foto no permite leerlo, lo guardado solo bajo el CUIT no se encuentra por código. Ya ocurría y no se amplió el alcance.
 2. **Proveedores distintos con la misma clave.** Se detectan solo si hay compras cargadas que lo muestren. La memoria no guarda el nombre original, así que sin ese antecedente deciden el código y la descripción.
-3. **Más confirmaciones al principio.** Es deliberado; ver la medición de R1. Cada confirmación queda guardada bajo el CUIT.
+3. **Más confirmaciones al principio.** Ahora también con códigos que antes decidían siempre. Cada una se responde una vez por texto y proveedor.
+   - Si el proveedor imprime en la descripción un dato que cambia en cada factura, como un lote o un vencimiento, preguntará cada vez. No se midió con facturas reales.
 4. **Ceros iniciales.** Un mismo código guardado con 12 y con 13 dígitos se trata como dos códigos.
 5. **Lectores que terminan con Tab.** Muestran el resultado, pero no lo eligen; se necesita Enter.
 6. **Carga manual sin IA.** Su buscador es otro y no se modificó.
 
 ## Para revisar con más atención
 
+- `rev115Contradiccion`: la excepción para un texto idéntico.
+- `REV115_OMISIBLES`: la lista de palabras que se pueden omitir.
 - `rev115ContradiceDescripcion` y `rev115Rasgos`: qué cuenta como diferencia.
 - `proveedorConOtroCuitEnCompras`: el criterio para compras anteriores sin CUIT.
 - `comprobanteDeCompra`: lo comparte el control de facturas duplicadas.
-- `rev86AplicarStockAutomatico`: la salida temprana por `bultoAnterior`.
+- `rev86AplicarStockAutomatico`: la salida temprana por `bultoAnterior`, ahora también si cambia la cantidad por caja.
 - `catalogSearch`, dentro de `revisionFacturaUX`.
 
 ## Reversión
 
 - **Antes de publicar:** no integrar la rama.
 - **Solo el escaneo:** `git revert 1439aaf`.
-- **Solo la memoria:** `git revert --no-commit b03cb76 bca35d6 b79f592 b4107bd`.
-- Después de cualquiera de las dos, `node tools/actualizar-integridad.cjs`. Se probaron por separado: sin conflictos y con las pruebas del lector aprobadas.
+- **Solo la tercera entrega:** `git revert --no-commit 8d5e232 bb93acc 0aa918d`.
+- **Toda la memoria:** `git revert --no-commit 8d5e232 bb93acc 0aa918d b03cb76 bca35d6 b79f592 b4107bd`.
+- Después de cualquiera de las tres, `node tools/actualizar-integridad.cjs`. Se probaron por separado: sin conflictos y con las pruebas del lector aprobadas.
 - **Ya publicado:** publicar la reversión con un número de revisión mayor, para que los equipos actualicen la caché.
 - No hay datos que revertir. Lo confirmado mientras tanto queda guardado con el formato de siempre.
