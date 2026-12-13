@@ -155,10 +155,16 @@ test('REV70 memoria: código, texto y otro nombre de proveedor', () => {
   const speed = catalogo.find(p => p.nombre === 'Lata Speed 473ml');
   ctx.rev70Recordar(mem, {proveedor: 'Limón Autoservicio Mayorista S.A.', texto: 'SPEEDXLUNLIMITEDX473CCX6U-SP', codigo: '7790-123', ref: speed._v4id, upb: 6});
   assert.equal(Object.keys(mem.filas).length, 2, 'guarda texto y código');
-  const porCodigo = ctx.rev70BuscarEnMemoria(mem, {proveedor: 'LIMON AUTOSERVICIO MAYORISTA', texto: 'otro texto', codigo: '7790123'}, catalogo);
+  const porCodigo = ctx.rev70BuscarEnMemoria(mem, {proveedor: 'LIMON AUTOSERVICIO MAYORISTA', texto: 'LATA SPEED 473ML', codigo: '7790123'}, catalogo);
   assert.equal(porCodigo.producto.id, speed.id);
   assert.equal(porCodigo.upb, 6);
   assert.equal(porCodigo.via, 'codigo');
+  assert.ok(!porCodigo.confirmar);
+  // REV115: el mismo código con una descripción ajena se ofrece, pero no decide ni hereda el bulto.
+  const ajeno = ctx.rev70BuscarEnMemoria(mem, {proveedor: 'LIMON AUTOSERVICIO MAYORISTA', texto: 'otro texto', codigo: '7790123'}, catalogo);
+  assert.equal(ajeno.confirmar, 'descripcion');
+  assert.equal(ajeno.producto.id, speed.id);
+  assert.equal(ajeno.upb, null);
   const porTexto = ctx.rev70BuscarEnMemoria(mem, {proveedor: 'Limón Autoservicio Mayorista', texto: 'speedxlunlimitedx473ccx6u sp'}, catalogo);
   assert.equal(porTexto.via, 'texto');
   const otro = ctx.rev70BuscarEnMemoria(mem, {proveedor: 'Chino Limón', texto: 'SPEEDXLUNLIMITEDX473CCX6U-SP'}, catalogo);

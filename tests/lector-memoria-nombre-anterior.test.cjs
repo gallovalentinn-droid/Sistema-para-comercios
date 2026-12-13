@@ -86,9 +86,11 @@ test('una forma de contar anterior distinta de la automática vuelve a preguntar
   c.rev86PrepararPresentacion(r,palito);
   assert.equal(c.rev84EstadoRevision(r).stock,true,'antes se cargaba el pack completo: no pasa solo a 6 unidades');
 });
-test('sin CUIT válido todo sigue como antes',()=>{
-  const {r}=preparar([GUARDADO],{...doc('OTRO TEXTO'),proveedorCuit:null});
+test('sin CUIT válido el código guardado por nombre decide si la descripción es compatible',()=>{
+  const {r}=preparar([GUARDADO],{...doc('PALITO BOMBON HELADO'),proveedorCuit:null});
   assert.equal(r.via,'codigo');assert.equal(r.prodId,'palito');assert.equal(r.porBulto,1);
+  const {r:ajeno,ids}=preparar([GUARDADO],{...doc('OTRO TEXTO'),proveedorCuit:null});
+  assert.equal(ajeno.prodId,'');assert.equal(ajeno.memoriaPorConfirmar,'descripcion');assert.deepEqual(ids,['palito']);
 });
 test('el historial de compras dice con qué CUIT figuró un nombre',()=>{
   const c=contexto();
