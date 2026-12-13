@@ -50,10 +50,43 @@ async function probar(width){
     await p.click('[data-ux-edit="0"]');
     const caja=p.locator('#readerEdit0 .reader-remembered');
     assert.match(await caja.innerText(),/El código y la descripción corresponden a productos distintos/);
-    assert.deepEqual(await caja.locator('button').allInnerTexts(),['Vino blanco reserva','Yerba suave']);
+    assert.deepEqual(await caja.locator('button').evaluateAll(bs=>bs.map(b=>b.firstChild.textContent)),['Vino blanco reserva','Yerba suave','Buscar otro producto']);
     assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'sin desborde horizontal');
     await caja.getByRole('button',{name:'Yerba suave'}).click();
     assert.equal((await fila()).prodId,'yerba');
+
+    // 4 · El proveedor reutilizó el código para otra variante: muestra las dos y guarda solo la elegida.
+    await p.evaluate(()=>{
+      db.movs=[];db.productos.push(...[{id:'entera',nombre:'Leche Entera 1 L'},{id:'descremada',nombre:'Leche Descremada 1 L'}].map(x=>({ean:'',unidad:'unidad',stock:0,costo:100,precio:900,...x})));
+      const mem=rev70LeerMemoria(f3Estado.comercioId);
+      rev70Recordar(mem,{proveedor:'Lacteos Ficticios',texto:'LECHE ENTERA 1 L',codigo:'3000',ref:'entera'});
+      rev70Recordar(mem,{proveedor:'La Estrella',texto:'ARTICULO VARIOS',codigo:'4000',ref:'yerba'});
+      rev70GuardarMemoria(f3Estado.comercioId,mem);
+    });
+    await abrir(doc('00000005','LECHE DESCREMADA 1 L','3000','Lacteos Ficticios',OTRO));
+    assert.deepEqual(await fila(),{prodId:'',via:'',motivo:'lectura',pendiente:true});
+    assert.equal(await p.locator('#okRev').isEnabled(),false,'no se puede confirmar sin elegir');
+    await p.click('[data-ux-edit="0"]');
+    assert.match(await caja.innerText(),/Encontramos una diferencia/);
+    assert.deepEqual(await caja.locator('button').evaluateAll(bs=>bs.map(b=>b.innerText.replace(/\s*\n\s*/g,' | '))),['Leche Descremada 1 L','Leche Entera 1 L | Lo que se cargó antes','Buscar otro producto']);
+    if(process.env.CAPTURAS)await p.screenshot({path:require('node:path').join(process.env.CAPTURAS,`diferencia-${width}.png`)});
+    await caja.getByRole('button',{name:'Buscar otro producto'}).click();
+    assert.equal(await p.evaluate(()=>document.activeElement.id),'readerProductSearch0');
+    assert.equal((await fila()).prodId,'','buscar no elige');
+    await caja.getByRole('button',{name:'Leche Descremada 1 L'}).click();
+    assert.equal((await fila()).prodId,'descremada');
+    const bajoCuit=`cuit ${OTRO}|cod:3000`;
+    assert.equal((await filasMemoria())[bajoCuit],undefined,'nada se guarda antes de confirmar');
+    await p.locator('.reader-panel-done').click();
+    await confirmarCompra();
+    assert.deepEqual(await p.evaluate(()=>['entera','descremada'].map(id=>db.productos.find(x=>x.id===id).stock)),[0,2]);
+    assert.equal((await filasMemoria())[bajoCuit][0],'descremada');
+    assert.equal((await filasMemoria())['lacteos ficticios|cod:3000'][0],'entera');
+
+    // 5 · «La Estrella» y «Estrella» comparten clave de memoria, pero compraron con CUIT distintos.
+    await p.evaluate(cuit=>{db.movs=[{id:'m',tipo:'ingreso',prodId:'yerba',cant:1,compraFactura:claveComprobanteCompra('La Estrella','0001-00000009',null,{estado:'valido',cuit})}];},CUIT);
+    await abrir(doc('00000006','ARTICULO VARIOS','4000','Estrella',OTRO));
+    assert.deepEqual(await fila(),{prodId:'',via:'',motivo:'proveedor',pendiente:true});
     assert.deepEqual(h.errors.filter(m=>m.startsWith('pageerror')),[]);
     console.log(`Memoria por CUIT aprobada a ${width} px`);
   }finally{await h.close();}

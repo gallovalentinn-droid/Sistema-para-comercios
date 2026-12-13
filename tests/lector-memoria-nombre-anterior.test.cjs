@@ -73,7 +73,7 @@ test('si las compras muestran el mismo nombre con otro CUIT, pide confirmación 
 test('las medidas contradictorias siguen descartando el recuerdo',()=>{
   const gaseosa={id:'gas',nombre:'Gaseosa Cola 500 ml',unidad:'unidad'};
   const {r}=preparar([{texto:'GASEOSA COLA',codigo:'1045',ref:'gas'}],doc('GASEOSA COLA 1500 ML'),{productos:[gaseosa]});
-  assert.equal(r.prodId,'');assert.equal(r.identidadContradictoria,true);
+  assert.equal(r.prodId,'');assert.equal(r.memoriaPorConfirmar,'presentacion');assert.equal(r.candidatos[0].otroTamano,true);
 });
 test('una opción recordada de otro tamaño se ofrece avisando que es otra presentación',()=>{
   const gaseosa={id:'gas',nombre:'Gaseosa Cola 500 ml',unidad:'unidad'};
