@@ -1,10 +1,10 @@
 # REV115 (candidato): escaneo y memoria por CUIT en el lector de facturas
 
-Tercera entrega (r3), para revisión independiente. **No está publicado.** No hubo push, migraciones, escrituras en producción ni llamadas a IA.
+Cuarta entrega (r4), para revisión independiente. **No está publicado.** No hubo push, migraciones, escrituras en producción ni llamadas a IA.
 
 - Rama: `claude/lector-ean-cuit`
 - Base: `623ca9e1196d646cc6b8a50207210cd087282aa5` (REV113), igual a `origin/main` al 2026-12-13
-- Identidad: `packageRevision: 115`, edición `2026-12-13-rev115-lector-ean-cuit-r3`, caché `…rev115-r3`
+- Identidad: `packageRevision: 115`, edición `2026-12-13-rev115-lector-ean-cuit-r4`, caché `…rev115-r4`
 
 | Commit | Contenido |
 |---|---|
@@ -21,10 +21,62 @@ Tercera entrega (r3), para revisión independiente. **No está publicado.** No h
 | `bb93acc` | R3: códigos ya confirmados |
 | `8d5e232` | R4: escrituras equivalentes |
 | `abc7ab1` | Identidad r3, service worker y manifiesto |
+| `b6f659a` | Informe de la tercera entrega |
+| `42d63b8` | Cuarta entrega: pruebas, antes de corregir |
+| `48449c7` | R5: asociaciones heredadas |
+| `3e02773` | Identidad r4, service worker y manifiesto |
 
 El manifiesto queda alineado solo en los commits de identidad: los intermedios no se publican sueltos.
 
 Se usó 115 porque 114 está reservado por el candidato de identidad de maestros, que parte de la misma base. El que se publique segundo debe rehacerse sobre el otro y regenerar el manifiesto.
+
+## Cuarta entrega
+
+### R5. Asociaciones heredadas incorrectas
+
+Confirmado: 6 de las 16 pruebas de Codex fallaban sobre `b6f659a` y ahora pasan las 16. El escaneo y el bloque del emparejador no cambiaron.
+
+**Causa.** Un texto idéntico ya confirmado decidía solo, salvo que el emparejador reconociera otro producto con certeza. Entre «con gas» y «sin gas» el emparejador duda, porque descarta esas palabras.
+
+**Ahora** un texto confirmado que no describe al producto recordado se vuelve a preguntar si:
+
+1. lo contradice de forma explícita: los dos textos informan el mismo dato con valores distintos; o
+2. corresponde a otro producto del catálogo, porque la lectura lo reconoce o porque la factura lo describe por completo aunque la lectura dude.
+
+| Contradicción explícita | Ejemplo |
+|---|---|
+| Con / sin | Con gas y sin gas; con azúcar y sin azúcar |
+| Letra o talle | Vitamina C y E; pañal M y G |
+| Número o paquete | 400 y 600; x20 y x10 |
+| Envase | Lata y botella |
+| Una sola palabra cambiada | Entera y descremada; Original y Zero; sabores y marcas |
+
+Las medidas distintas ya se preguntaban. Ahora también se muestra lo recordado.
+
+Si un texto solo abrevia, omite o agrega, se sigue eligiendo solo: «ARTICULO VARIOS», «SPEED UNL 473 X6».
+
+**La decisión se recuerda.** Si la persona corrige, la asociación cambia al confirmar la compra. Si mantiene el producto anterior, se guarda una fila `ok:<texto>` en la misma tabla y no se le vuelve a preguntar por ese texto. No hace falta migración: respeta las restricciones actuales, y las versiones anteriores ignoran esa fila. Deja de valer si el texto pasa a otro producto.
+
+**Segundo camino corregido.** Un texto guardado por error también servía para avalar otra redacción: «AGUA NORTE S/GAS 500CC» se aceptaba como «con gas» porque antes se había guardado «SIN GAS 500 ML». Esos textos ya no cuentan como evidencia.
+
+No se borra ni se migra memoria, y las compras anteriores no se tocan.
+
+### Medición de R5
+
+Se dejó que REV113 eligiera y guardara mal, y se leyó esa memoria con cada versión. Son 12.211 combinaciones de producto y texto ajeno, con los mismos datos de `evaluacion-emparejador-REV77`. Da igual con y sin CUIT.
+
+| | REV113 | r3 | r4 |
+|---|---:|---:|---:|
+| Error heredado que sigue, con el producto correcto cargado | 12.211 | 1.860 | 100 |
+| De esos, entre productos parecidos | 143 de 143 | 22 de 143 | 1 de 143 |
+| Error heredado que sigue, sin el producto correcto cargado | 12.211 | 12.211 | 8.378 |
+| De esos, entre productos parecidos | 143 de 143 | 143 de 143 | 69 de 143 |
+| Textos legítimos ya confirmados, automáticos | 95 de 95 | 95 de 95 | 95 de 95 |
+| Descripciones correctas nuevas, automáticas | 95 de 95 | 82 de 95 | 82 de 95 |
+
+No hubo pérdida de reconocimiento frente a r3. El cruce de R3 se repitió y sigue en 0 elecciones equivocadas.
+
+**Lo que no se puede detectar.** Si el producto correcto no está cargado y los textos difieren en varias palabras, un error heredado es igual a un nombre propio del proveedor. «FERNANDO COLA» guardado como «Fernando Forte» es legítimo en las pruebas existentes; «FIDEOS LUCHETTI TIRABUZON» guardado como «Fideos Matarazzo Tallarin» no lo sería. Cargar el producto correcto permite detectar casi todos.
 
 ## Tercera entrega
 
@@ -49,7 +101,7 @@ Al preguntar no se hereda el bulto, y la asociación cambia recién al confirmar
 
 Decisiones para revisar:
 
-1. **Texto guardado por error.** Las versiones anteriores, al elegir mal, también guardaban el texto de la variante nueva bajo el producto viejo. Por eso un texto idéntico pregunta en un único caso: cuando no describe al producto recordado y nombra por completo a otro del catálogo. Si ese otro producto no está cargado, no se puede detectar.
+1. **Texto guardado por error.** Reemplazado por R5 en la cuarta entrega.
 2. **Cantidad por caja.** Antes, si cambiaba de 6 a 12, el stock podía calcularse solo aunque la persona contara por pack. Ahora se confirma. En la segunda entrega, además, se perdía el producto elegido.
 3. **Productos por kilo.** El peso de cada envase puede variar sin que se pregunte por el producto.
 4. **Facturas sin CUIT.** Si ese nombre ya compró con dos CUIT distintos, deben coincidir código, texto y producto.
@@ -171,6 +223,7 @@ No elige y pide confirmación, con las opciones a la vista, cuando:
 | `codigo-texto` | Código y descripción apuntan a productos distintos |
 | `lectura` | La factura identifica con seguridad otro producto |
 | `descripcion` | Código conocido con una descripción que no coincide por completo |
+| `asociacion` | Texto ya confirmado que contradice al producto recordado o corresponde a otro (ver R5) |
 | `presentacion` | Código conocido con otra medida, número o paquete |
 | `codigo-distinto` | Descripción conocida que antes tenía otro código |
 | `otro-proveedor` | Solo coincide el texto y otro proveedor lo usa para otro producto |
@@ -181,10 +234,11 @@ Al confirmar la compra se guarda bajo el CUIT, como ya ocurría. No se migra, mo
 
 **Verificado localmente**
 
-- Suite completa: 1.064 pruebas, 1.058 pasan, 0 fallan, 6 omitidas.
-- Pruebas de Codex: 27 de 27 en `lector-codigo-confirmado` (en r2 fallaban 16) y 5 de 5 en `lector-rev115-regresion`, con los archivos sin cambios.
+- Suite completa: 1.145 pruebas, 1.139 pasan, 0 fallan, 6 omitidas.
+- Pruebas de Codex, con los archivos sin cambios: 16 de 16 en `lector-memoria-heredada` (en r3 fallaban 6), 27 de 27 en `lector-codigo-confirmado` y 5 de 5 en `lector-rev115-regresion`.
+- `lector-asociacion-heredada` agrega 65 casos; 61 fallaban antes de corregir.
 - `lector-codigo-conocido` agrega 58 casos; 35 fallaban antes de corregir.
-- Navegador a 1366, 768 y 390 px: pasan el escaneo, la memoria por CUIT y el recorrido nuevo `browser-lector-codigo-conocido.cjs`. Este último se hace con y sin CUIT, hasta confirmar la compra, y controla stock, costo, cantidad por caja, escaneo y alta desde la diferencia.
+- Navegador a 1366, 768 y 390 px: pasan el escaneo, la memoria por CUIT y el recorrido nuevo `browser-lector-codigo-conocido.cjs`. Este último se hace con y sin CUIT, hasta confirmar la compra, y controla stock, costo, cantidad por caja, escaneo, alta desde la diferencia y asociaciones heredadas, tanto corregidas como mantenidas.
 - Otros diez recorridos de navegador, del lector y de pantallas relacionadas, pasan.
 - El bloque del emparejador es idéntico al de la base, así que su precisión no cambia.
 
@@ -192,6 +246,7 @@ Al confirmar la compra se guarda bajo el CUIT, como ya ocurría. No se migra, mo
 
 **Pruebas existentes modificadas**
 
+- `lector-memoria-contradicciones`: un caso espera el motivo `asociacion` en lugar de `lectura`.
 - `beta-lector-emparejador-rev70`, `lector-memoria-nombre-anterior` y `lector-tamano-variable`: un caso en cada una daba por bueno un código con cualquier descripción, o esperaba el aviso anterior. Ahora exigen que pregunte y ofrezca lo recordado.
 - `lector-memoria-nombre-anterior`: la medida contradictoria ahora se informa con el motivo `presentacion`; la fila sigue pendiente.
 - Siete archivos: número de revisión 113 → 115.
@@ -211,13 +266,16 @@ Al confirmar la compra se guarda bajo el CUIT, como ya ocurría. No se migra, mo
 2. **Proveedores distintos con la misma clave.** Se detectan solo si hay compras cargadas que lo muestren. La memoria no guarda el nombre original, así que sin ese antecedente deciden el código y la descripción.
 3. **Más confirmaciones al principio.** Ahora también con códigos que antes decidían siempre. Cada una se responde una vez por texto y proveedor.
    - Si el proveedor imprime en la descripción un dato que cambia en cada factura, como un lote o un vencimiento, preguntará cada vez. No se midió con facturas reales.
-4. **Ceros iniciales.** Un mismo código guardado con 12 y con 13 dígitos se trata como dos códigos.
-5. **Lectores que terminan con Tab.** Muestran el resultado, pero no lo eligen; se necesita Enter.
-6. **Carga manual sin IA.** Su buscador es otro y no se modificó.
+4. **Errores heredados que no se detectan.** Ver «Lo que no se puede detectar», en la cuarta entrega.
+5. **Medidas distintas.** Si la persona mantiene un producto cuya medida no coincide con la factura, se le pregunta en cada compra, como en REV113.
+6. **Ceros iniciales.** Un mismo código guardado con 12 y con 13 dígitos se trata como dos códigos.
+7. **Lectores que terminan con Tab.** Muestran el resultado, pero no lo eligen; se necesita Enter.
+8. **Carga manual sin IA.** Su buscador es otro y no se modificó.
 
 ## Para revisar con más atención
 
-- `rev115Contradiccion`: la excepción para un texto idéntico.
+- `rev115ContradiccionExplicita`: qué contradice a un texto ya confirmado.
+- `rev70RecordarRevision`: la fila `ok:` que guarda la decisión.
 - `REV115_OMISIBLES`: la lista de palabras que se pueden omitir.
 - `rev115ContradiceDescripcion` y `rev115Rasgos`: qué cuenta como diferencia.
 - `proveedorConOtroCuitEnCompras`: el criterio para compras anteriores sin CUIT.
@@ -229,8 +287,8 @@ Al confirmar la compra se guarda bajo el CUIT, como ya ocurría. No se migra, mo
 
 - **Antes de publicar:** no integrar la rama.
 - **Solo el escaneo:** `git revert 1439aaf`.
-- **Solo la tercera entrega:** `git revert --no-commit 8d5e232 bb93acc 0aa918d`.
-- **Toda la memoria:** `git revert --no-commit 8d5e232 bb93acc 0aa918d b03cb76 bca35d6 b79f592 b4107bd`.
+- **Solo la cuarta entrega:** `git revert --no-commit 48449c7 42d63b8`. Las filas `ok:` que se hayan guardado quedan sin uso.
+- **Toda la memoria:** `git revert --no-commit 48449c7 42d63b8 8d5e232 bb93acc 0aa918d b03cb76 bca35d6 b79f592 b4107bd`.
 - Después de cualquiera de las tres, `node tools/actualizar-integridad.cjs`. Se probaron por separado: sin conflictos y con las pruebas del lector aprobadas.
 - **Ya publicado:** publicar la reversión con un número de revisión mayor, para que los equipos actualicen la caché.
-- No hay datos que revertir. Lo confirmado mientras tanto queda guardado con el formato de siempre.
+- No hay datos que revertir. Lo confirmado mientras tanto queda guardado en la tabla de siempre.
