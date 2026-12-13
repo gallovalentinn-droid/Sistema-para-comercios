@@ -7620,11 +7620,13 @@ function comprobanteDeCompra(m){
 // «Hijos»…), porque esa es la clave con la que se recuperan las asociaciones. Es dudoso si en las compras figura:
 // - con otro CUIT; o
 // - sin CUIT y escrito distinto, salvo que ese nombre ya haya figurado con este mismo CUIT.
+// Si la factura no trae CUIT, es dudoso cuando ese grupo ya compró con dos CUIT diferentes.
 function proveedorConOtroCuitEnCompras(parsed,movimientos){
   const actual=claveComprobanteCompra(parsed?.proveedor,'1',null,parsed?.proveedorCuit);
-  if(!actual?.proveedor||!actual.cuit)return false;
+  if(!actual?.proveedor)return false;
   const grupo=nombre=>rev70ClaveProveedor(nombre).replace(/ r l$/,'');
   const compras=(movimientos||[]).map(comprobanteDeCompra).filter(x=>x?.proveedor&&grupo(x.proveedor)===grupo(actual.proveedor));
+  if(!actual.cuit)return new Set(compras.map(x=>x.cuit).filter(Boolean)).size>1;
   const conocidos=new Set([actual.proveedor,...compras.filter(x=>x.cuit===actual.cuit).map(x=>x.proveedor)]);
   return compras.some(x=>x.cuit?x.cuit!==actual.cuit:!conocidos.has(x.proveedor));
 }
@@ -8349,26 +8351,43 @@ function rev115BuscarPorNombreAnterior(filas,{pv,cod,tx,texto,nombreAnterior,nom
   const buscar=k=>{const f=k&&filas[`${anterior}|${k}`],p=f&&rev70ProductoDeRef(f.ref,productos);return p?{f,p}:null;};
   const porCodigo=buscar(cod),porTexto=buscar(tx),hallados=[porCodigo,porTexto].filter(Boolean);
   if(!hallados.length)return null;
-  const producto=hallados[0].p,opciones=[...new Set(hallados.map(h=>h.p))],lectura=leer?.()?.producto||null;
+  const producto=hallados[0].p,opciones=[...new Set(hallados.map(h=>h.p))];
   const delMismo=Object.values(filas).filter(f=>f&&f.pv===anterior&&rev70ProductoDeRef(f.ref,productos)===producto);
-  const esCodigo=f=>String(f.tx).startsWith('cod:');
+  const esCodigo=f=>String(f.tx).startsWith('cod:'),textos=delMismo.filter(f=>!esCodigo(f)).map(f=>f.tx);
   let confirmar='';
   if(nombreAmbiguo)confirmar='proveedor';
   else if(opciones.length>1)confirmar='codigo-texto';
-  // La memoria es evidencia complementaria: si la lectura actual identifica sin dudas otro producto, decide la persona.
-  else if(lectura&&lectura!==producto)confirmar='lectura';
-  else if(!porTexto)confirmar=rev115ContradiceDescripcion(texto,producto.nombre,delMismo.filter(f=>!esCodigo(f)).map(f=>f.tx));
-  else if(!porCodigo){
+  else confirmar=rev115Contradiccion({texto,producto,textos,exacto:!!porTexto,leer});
+  if(!confirmar&&porTexto&&!porCodigo){
     if(cod&&delMismo.some(esCodigo))confirmar='codigo-distinto';
     else{
       const ajenos=Object.values(filas).filter(f=>f&&f.tx===tx&&f.pv!==anterior).map(f=>rev70ProductoDeRef(f.ref,productos)).filter(p=>p&&p!==producto);
       if(ajenos.length){confirmar='otro-proveedor';opciones.push(...new Set(ajenos));}
     }
   }
-  const decision=hallados.map(h=>h.f).find(f=>f.modoStock&&f.packDetectado);
   return {producto,opciones,confirmar,via:'nombre-anterior',upb:null,modoStock:null,packDetectado:null,
     stockSinConfirmar:hallados.some(h=>Number(h.f.upb)>1),
-    bultoAnterior:decision?{upb:Math.max(1,Math.floor(Number(decision.upb))||1),packDetectado:decision.packDetectado}:null};
+    bultoAnterior:rev115BultoAnterior(hallados.map(h=>h.f),producto,texto,porTexto?[]:textos)};
+}
+// Cómo se contaba antes este producto. Si ahora la factura trae otra cantidad por caja, o se contaba distinto de lo que
+// saldría solo, el stock se vuelve a confirmar (ver rev86AplicarStockAutomatico).
+function rev115BultoAnterior(filas,producto,texto,textos){
+  const f=filas.find(x=>x.modoStock&&x.packDetectado>1);
+  if(f)return {producto:producto.id,upb:Math.max(1,Math.floor(Number(f.upb))||1),packDetectado:f.packDetectado};
+  const packs=t=>rev70Tokens(t).packs,ahora=packs(texto),antes=textos.flatMap(packs);
+  return ahora.length&&antes.length&&!ahora.some(n=>antes.includes(n))?{producto:producto.id,upb:null,packDetectado:null}:null;
+}
+// Regla común: lo recordado decide solo mientras la factura describa a ese producto. Devuelve el motivo para preguntar o ''.
+function rev115Contradiccion({texto,producto,textos,exacto,leer}){
+  // Un texto idéntico ya confirmado vale aunque no se parezca al nombre. La excepción es que nombre por completo a otro
+  // producto del catálogo: las versiones anteriores guardaban el texto de la variante nueva bajo el producto viejo.
+  if(exacto){
+    if(!rev115ContradiceDescripcion(texto,producto,[]))return '';
+    const otro=leer?.()?.producto;
+    return otro&&otro!==producto&&!rev115ContradiceDescripcion(texto,otro,[])?'lectura':'';
+  }
+  const lectura=leer?.()?.producto||null;
+  return lectura&&lectura!==producto?'lectura':rev115ContradiceDescripcion(texto,producto,textos);
 }
 // Todo lo que distingue a un producto de otro parecido. Además de las palabras del emparejador incluye lo que este
 // descarta como ruido y acá decide: «sin azúcar», «con gas», la letra de «Vitamina C» y el talle.
@@ -8380,40 +8399,55 @@ function rev115Rasgos(s){
   for(const w of t.split(' '))if(/^[a-z]$/.test(w)&&!/[xuy]/.test(w))rasgos.push('letra:'+w);
   return {rasgos:[...new Set(rasgos)],items:rev74Items({medidas:rev73Medidas(s),numeros:tk.numeros,packs:tk.packs,pegados:tk.pegados})};
 }
-// Igual, plural o abreviatura en cualquiera de los dos sentidos. Una letra cambiada (PAPAS / PIPAS) no confirma identidad.
-function rev115MismoRasgo(a,b){
-  const [ta,va]=a.includes(':')?a.split(':'):['',a],[tb,vb]=b.includes(':')?b.split(':'):['',b];
-  return ta===tb&&[rev70Credito(va,vb),rev70Credito(vb,va)].some(c=>c>=0.8&&c!==0.85);
+// Igual, plural o abreviatura. Una letra cambiada (PAPAS / PIPAS) no confirma identidad, y una palabra más larga que la
+// recordada tampoco: «COCACOLAZERO» trae algo más que «Coca».
+function rev115MismoRasgo(leido,ref){
+  const [ta,va]=leido.includes(':')?leido.split(':'):['',leido],[tb,vb]=ref.includes(':')?ref.split(':'):['',ref],c=rev70Credito(va,vb);
+  return ta===tb&&(c>=0.8&&c!==0.85||rev70Credito(vb,va)>=0.95);
 }
 // ¿El texto de la factura describe al producto recordado? No mide parecido: un solo dato sin explicar alcanza para preguntar.
 // - lo que la factura dice tiene que estar en el nombre del producto o en un texto con el que ya se lo compró;
 // - y tiene que nombrar por completo al producto o a uno de esos textos: si falta «Zero», puede ser otro.
-function rev115ContradiceDescripcion(texto,nombre,anteriores){
-  const leido=rev115Rasgos(texto),refs=[nombre,...anteriores].map(rev115Rasgos);
-  const esta=(w,lista)=>lista.some(v=>rev115MismoRasgo(w,v));
-  if(!leido.rasgos.length||!leido.rasgos.every(w=>refs.some(r=>esta(w,r.rasgos))))return 'descripcion';
-  const completas=refs.filter(r=>r.rasgos.length&&r.rasgos.every(w=>esta(w,leido.rasgos)));
+function rev115ContradiceDescripcion(texto,producto,anteriores){
+  const leido=rev115Rasgos(texto),refs=[producto.nombre,...anteriores].map(rev115Rasgos);
+  if(!leido.rasgos.length||!leido.rasgos.every(w=>refs.some(r=>r.rasgos.some(v=>rev115MismoRasgo(w,v)))))return 'descripcion';
+  const completas=refs.filter(r=>r.rasgos.length&&r.rasgos.every(v=>leido.rasgos.some(w=>rev115MismoRasgo(w,v))));
   if(!completas.length)return 'descripcion';
-  // Las unidades por bulto identifican al producto solo si figuran en su nombre; si cambian, igual se pregunta.
-  const packs=x=>x.items.filter(d=>d.k==='p'),deLeido=packs(leido),deAntes=refs.slice(1).flatMap(packs),conPack=packs(refs[0]).length>0;
-  if(deLeido.length&&deAntes.length&&!deLeido.some(a=>deAntes.some(b=>a.n===b.n)))return 'presentacion';
+  // Las unidades por caja identifican al producto solo si figuran en su nombre. Si no, se revisan como stock.
+  const conPack=refs[0].items.some(d=>d.k==='p'),datos=x=>x.items.filter(d=>d.k!=='p'||conPack);
+  // En stock por kilo, el peso de cada envase cambia de una compra a otra sin ser otro producto.
+  const porPeso=producto.unidad==='kg'&&!refs[0].items.some(d=>d.k==='m')&&leido.items.filter(d=>d.k==='m').length===1;
+  const sinPeso=lista=>porPeso?lista.filter(d=>d.k!=='m'||d.tipo!=='g'):lista;
   return completas.some(r=>{
-    const q=rev74Conciliar(leido.items,r.items),propio=d=>d.k!=='p'||conPack;
-    return !q.contradiccion&&!q.sinExplicar.some(d=>d.k!=='p')&&!q.faltantes.some(propio)&&!(q.sinExplicar.length&&q.faltantes.length);
+    const q=rev74Conciliar(sinPeso(datos(leido)),sinPeso(datos(r)));
+    return !q.contradiccion&&!q.sinExplicar.some(d=>d.k!=='p')&&!q.faltantes.length;
   })?'':'presentacion';
 }
 function rev70BuscarEnMemoria(mem,{proveedor='',texto='',codigo='',nombreAnterior='',nombreAmbiguo=false,leer=null},productos){
   const filas=(mem&&mem.filas)||{};
   const pv=rev70ClaveProveedor(proveedor),cod=rev70ClaveCodigo(codigo),tx=rev70ClaveAlias(texto);
   const usar=(f,via)=>{const p=f&&rev70ProductoDeRef(f.ref,productos);return p?{producto:p,upb:Math.max(1,Math.floor(Number(f.upb))||1),via,modoStock:f.modoStock||null,packDetectado:f.packDetectado??null}:null;};
-  if(cod){const r=usar(filas[`${pv}|${cod}`],'codigo');if(r)return r;}
+  // REV115: ante una contradicción se ofrece lo recordado, pero no se elige ni se hereda su bulto.
+  const preguntar=(r,confirmar,opciones=[r.producto])=>({...r,opciones,confirmar,upb:null,modoStock:null,packDetectado:null,stockSinConfirmar:r.upb>1});
+  const porCodigo=cod?usar(filas[`${pv}|${cod}`],'codigo'):null,porTexto=tx?usar(filas[`${pv}|${tx}`],'texto'):null,directo=porCodigo||porTexto;
+  if(directo){
+    const producto=directo.producto,coinciden=!!porTexto&&porTexto.producto===producto&&(!cod||!!porCodigo);
+    const textos=Object.values(filas).filter(f=>f&&f.pv===pv&&!String(f.tx).startsWith('cod:')&&rev70ProductoDeRef(f.ref,productos)===producto).map(f=>f.tx);
+    directo.bultoAnterior=rev115BultoAnterior([filas[`${pv}|${porCodigo?cod:tx}`]],producto,texto,porTexto?[]:textos);
+    // Con CUIT el proveedor es seguro. Solo con el nombre, si pudo ser otro, tienen que coincidir código, texto y producto.
+    if(nombreAmbiguo&&!/^cuit \d{11}$/.test(pv)&&!(coinciden&&!rev115ContradiceDescripcion(texto,producto,[])))return preguntar(directo,'proveedor',[...new Set([producto,...(porTexto?[porTexto.producto]:[])])]);
+    if(porCodigo&&porTexto&&porTexto.producto!==producto)return preguntar(directo,'codigo-texto',[producto,porTexto.producto]);
+    const confirmar=tx?rev115Contradiccion({texto,producto,textos,exacto:!!porTexto,leer}):'';
+    return confirmar?preguntar(directo,confirmar):directo;
+  }
   if(!tx)return null;
-  const directo=usar(filas[`${pv}|${tx}`],'texto');if(directo)return directo;
   const anterior=rev115BuscarPorNombreAnterior(filas,{pv,cod,tx,texto,nombreAnterior,nombreAmbiguo,leer},productos);if(anterior)return anterior;
   const otros=Object.values(filas).filter(f=>f&&f.tx===tx&&rev70ProductoDeRef(f.ref,productos));
   // REV71: de otro proveedor solo se toma el producto (y solo si todas las memorias coinciden).
   // El bulto es del embalaje de cada proveedor: no se hereda, queda el que leyó la IA.
-  if(otros.length&&otros.every(f=>f.ref===otros[0].ref)){const r=usar(otros[0],'otro-proveedor');return r?{...r,upb:null,stockSinConfirmar:otros.some(f=>Number(f.upb)>1)}:null;}
+  if(otros.length&&otros.every(f=>f.ref===otros[0].ref)){const r=usar(otros[0],'otro-proveedor');if(!r)return null;
+    const confirmar=rev115Contradiccion({texto,producto:r.producto,textos:[],exacto:true,leer});
+    return {...(confirmar?preguntar(r,confirmar):r),upb:null,stockSinConfirmar:otros.some(f=>Number(f.upb)>1)};}
   return null;
 }
 function rev70Recordar(mem,{proveedor='',texto='',codigo='',ref='',upb=1,modoStock=null,packDetectado=null}){
@@ -8734,8 +8768,8 @@ function rev86AplicarStockAutomatico(r,p){
     count=/\b(pack|caja|bolsa|bulto|display|blister|tira|paquete|atado|cart[oó]n)\b/i.test(p.nombre||'')?1:presentation.count;
   }
   else if(!(catalog.count>1)&&!(/\b(pack|caja|bolsa|bulto|display|blister|tira|paquete|atado|cart[oó]n)\b/i.test(p.nombre||''))&&(/\b(botella|lata|suelto|individual|unidad)\b/i.test(p.nombre||'')||['ml','g'].includes(rev70Presentacion(p.nombre)?.tipo)))count=presentation.count;
-  // REV115: si antes se decidió contarlo de otra forma, no se cambia solo: se pregunta.
-  if(r.bultoAnterior&&r.bultoAnterior.packDetectado===r.packDetectado&&r.bultoAnterior.upb!==count)return;
+  // REV115: si antes se contaba de otra forma o cambió la cantidad por caja, no se decide solo: se pregunta.
+  const antes=r.bultoAnterior;if(antes&&antes.producto===r.prodId&&(antes.packDetectado!==r.packDetectado||antes.upb!==count))return;
   if(count!==null&&rev84ElegirStock(r,count))r.stockAutomatico=true;
 }
 function rev86PrepararPresentacion(r,p){
