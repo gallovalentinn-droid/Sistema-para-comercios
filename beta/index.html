@@ -8352,11 +8352,11 @@ function rev115BuscarPorNombreAnterior(filas,{pv,cod,tx,texto,nombreAnterior,nom
   const porCodigo=buscar(cod),porTexto=buscar(tx),hallados=[porCodigo,porTexto].filter(Boolean);
   if(!hallados.length)return null;
   const producto=hallados[0].p,opciones=[...new Set(hallados.map(h=>h.p))];
-  const textos=porTexto?[]:rev115TextosConfiables(filas,anterior,producto,productos);
+  const textos=porTexto?[]:rev115TextosConfiables(filas,anterior,cod,producto,productos);
   let confirmar='';
   if(nombreAmbiguo)confirmar='proveedor';
   else if(opciones.length>1)confirmar='codigo-texto';
-  else confirmar=rev115Contradiccion({texto,producto,textos,exacto:!!porTexto,revisado:!!porTexto&&rev115Revisado(filas,anterior,tx,porTexto.f.ref),leer});
+  else confirmar=rev115Contradiccion({texto,producto,textos,exacto:!!porTexto,revisado:!!porTexto&&rev115Revisado(filas,anterior,cod,tx,porTexto.f.ref),leer});
   if(!confirmar&&porTexto&&!porCodigo){
     if(cod&&Object.values(filas).some(f=>f&&f.pv===anterior&&String(f.tx).startsWith('cod:')&&rev70ProductoDeRef(f.ref,productos)===producto))confirmar='codigo-distinto';
     else{
@@ -8391,14 +8391,18 @@ function rev115Contradiccion({texto,producto,textos,exacto,revisado=false,leer})
   const lectura=leer?.()?.producto||null;
   return lectura&&lectura!==producto?'lectura':rev115ContradiceDescripcion(texto,producto,textos,lectura===producto);
 }
-// La persona vio este texto junto al producto recordado y lo mantuvo. Se guarda como una fila más de la misma tabla, que
-// las versiones anteriores ignoran porque ningún texto de factura puede empezar con «ok:».
-const rev115ClaveRevisado=tx=>`ok:${tx}`.slice(0,220);
-function rev115Revisado(filas,pv,tx,ref){const f=filas[`${pv}|${rev115ClaveRevisado(tx)}`];return !!f&&f.ref===ref;}
+// La persona vio este texto junto al producto recordado y lo mantuvo. La excepción vale solo para ese proveedor, código de
+// artículo (o factura sin código), texto y producto. Se guarda como una fila más de la misma tabla, que las versiones
+// anteriores ignoran porque ningún texto de factura puede empezar con «ok:». Si no entra en la columna no se recorta, para
+// no confundir dos artículos: se vuelve a preguntar.
+function rev115ClaveRevisado(cod,tx){const k=`ok:${cod}:${tx}`;return k.length<=220?k:'';}
+function rev115Revisado(filas,pv,cod,tx,ref){const k=rev115ClaveRevisado(cod,tx),f=k&&filas[`${pv}|${k}`];return !!f&&f.ref===ref;}
+// ¿Este texto apunta a `ref` por una excepción aceptada en algún código?
+function rev115TextoPorExcepcion(filas,pv,tx,ref){return Object.values(filas).some(f=>f&&f.pv===pv&&f.ref===ref&&/^ok:/.test(f.tx)&&f.tx.endsWith(':'+tx));}
 // Textos con los que ya se compró el producto. Uno que lo contradice pudo guardarse por error: no avala otra redacción.
-function rev115TextosConfiables(filas,pv,producto,productos){
+function rev115TextosConfiables(filas,pv,cod,producto,productos){
   return Object.values(filas).filter(f=>f&&f.pv===pv&&!String(f.tx).includes(':')&&rev70ProductoDeRef(f.ref,productos)===producto
-    &&(rev115Revisado(filas,pv,f.tx,f.ref)||!rev115ContradiccionExplicita(f.tx,producto.nombre))).map(f=>f.tx);
+    &&(rev115Revisado(filas,pv,cod,f.tx,f.ref)||!rev115ContradiccionExplicita(f.tx,producto.nombre))).map(f=>f.tx);
 }
 // Contradicción explícita: los dos textos informan el mismo dato con valores distintos. Que uno solo lo informe no alcanza:
 // los proveedores abrevian, omiten y agregan palabras. Las medidas se controlan aparte, al armar la fila.
@@ -8479,12 +8483,17 @@ function rev70BuscarEnMemoria(mem,{proveedor='',texto='',codigo='',nombreAnterio
   const porCodigo=cod?usar(filas[`${pv}|${cod}`],'codigo'):null,porTexto=tx?usar(filas[`${pv}|${tx}`],'texto'):null,directo=porCodigo||porTexto;
   if(directo){
     const producto=directo.producto,coinciden=!!porTexto&&porTexto.producto===producto&&(!cod||!!porCodigo);
-    const textos=porTexto?[]:rev115TextosConfiables(filas,pv,producto,productos);
+    const textos=porTexto?[]:rev115TextosConfiables(filas,pv,cod,producto,productos);
     directo.bultoAnterior=rev115BultoAnterior([filas[`${pv}|${porCodigo?cod:tx}`]],producto,texto,textos);
     // Con CUIT el proveedor es seguro. Solo con el nombre, si pudo ser otro, tienen que coincidir código, texto y producto.
     if(nombreAmbiguo&&!/^cuit \d{11}$/.test(pv)&&!(coinciden&&!rev115ContradiceDescripcion(texto,producto,[])))return preguntar(directo,'proveedor',[...new Set([producto,...(porTexto?[porTexto.producto]:[])])]);
-    if(porCodigo&&porTexto&&porTexto.producto!==producto)return preguntar(directo,'codigo-texto',[producto,porTexto.producto]);
-    const confirmar=tx?rev115Contradiccion({texto,producto,textos,exacto:!!porTexto,revisado:!!porTexto&&rev115Revisado(filas,pv,tx,filas[`${pv}|${tx}`].ref),leer}):'';
+    if(porCodigo&&porTexto&&porTexto.producto!==producto){
+      // Dos artículos con el mismo texto y una excepción en uno de ellos: cada código conserva su propio producto.
+      const propio=rev115Revisado(filas,pv,cod,tx,filas[`${pv}|${cod}`].ref)
+        ||rev115TextoPorExcepcion(filas,pv,tx,filas[`${pv}|${tx}`].ref)&&!rev115ContradiceDescripcion(texto,producto,[]);
+      return propio?directo:preguntar(directo,'codigo-texto',[producto,porTexto.producto]);
+    }
+    const confirmar=tx?rev115Contradiccion({texto,producto,textos,exacto:!!porTexto,revisado:!!porTexto&&rev115Revisado(filas,pv,cod,tx,filas[`${pv}|${tx}`].ref),leer}):'';
     return confirmar?preguntar(directo,confirmar):directo;
   }
   if(!tx)return null;
@@ -9071,10 +9080,11 @@ function rev70RecordarRevision(mem,filas,proveedor,refDe){
     if(!ref)return;
     rev70Recordar(mem,{proveedor,texto:r.original,codigo:r.codigo,ref,upb:r.porBulto,modoStock:r._rev84?r.modoStock:null,packDetectado:r._rev84?r.packDetectado:null});
     // REV115: se le preguntó por una diferencia y mantuvo el producto recordado.
-    const tx=rev70ClaveAlias(r.original);
-    if(tx&&r.memoriaPorConfirmar&&(r.candidatos||[]).some(k=>k.recordado&&k.id===r.prodId)){
-      const pv=rev70ClaveProveedor(proveedor),ok=rev115ClaveRevisado(tx);
-      mem.filas[`${pv}|${ok}`]={pv,tx:ok,ref:String(ref).slice(0,120),upb:1,usos:1,pend:true};
+    // Si ya había una excepción para este artículo y eligió otro producto, la anterior deja de valer.
+    const tx=rev70ClaveAlias(r.original),pv=rev70ClaveProveedor(proveedor),ok=tx&&rev115ClaveRevisado(rev70ClaveCodigo(r.codigo),tx);
+    if(ok){
+      const antes=mem.filas[`${pv}|${ok}`],mantuvo=r.memoriaPorConfirmar&&(r.candidatos||[]).some(k=>k.recordado&&k.id===r.prodId);
+      if(mantuvo||antes&&antes.ref!==String(ref).slice(0,120))mem.filas[`${pv}|${ok}`]={pv,tx:ok,ref:String(ref).slice(0,120),upb:1,usos:1,pend:true};
     }
   });
   return mem;
