@@ -7610,11 +7610,23 @@ function claveComprobanteCompra(proveedor,numero,pagina=null,proveedorCuit=null)
   }:{texto:crudo};
   return {proveedor:nombre,cuit,comprobante,pagina:Number.isSafeInteger(pagina)&&pagina>0?pagina:null};
 }
-// Cada compra confirmada guarda juntos el nombre y el CUIT: si el mismo nombre ya figuró con otro CUIT, el nombre solo no alcanza.
+// Comprobante de un ingreso. Las compras viejas solo lo tienen en el motivo y sin CUIT.
+function comprobanteDeCompra(m){
+  if(m?.compraFactura?.comprobante)return m.compraFactura;
+  const partes=String(m?.motivo||'').match(/^Compra a proveedor — (.+) · Comprobante (.+?)(?: · Página ([1-9]\d*))?(?: \(\d+(?:[.,]\d+)? × \d+u\))?$/);
+  return partes?claveComprobanteCompra(partes[1],partes[2],Number(partes[3])||null):m?.compraFactura;
+}
+// ¿El nombre de esta factura puede ser de otro proveedor? Agrupa los nombres igual que la memoria (que ignora «La», «SA»,
+// «Hijos»…), porque esa es la clave con la que se recuperan las asociaciones. Es dudoso si en las compras figura:
+// - con otro CUIT; o
+// - sin CUIT y escrito distinto, salvo que ese nombre ya haya figurado con este mismo CUIT.
 function proveedorConOtroCuitEnCompras(parsed,movimientos){
   const actual=claveComprobanteCompra(parsed?.proveedor,'1',null,parsed?.proveedorCuit);
   if(!actual?.proveedor||!actual.cuit)return false;
-  return (movimientos||[]).some(m=>m?.compraFactura?.cuit&&m.compraFactura.proveedor===actual.proveedor&&m.compraFactura.cuit!==actual.cuit);
+  const grupo=nombre=>rev70ClaveProveedor(nombre).replace(/ r l$/,'');
+  const compras=(movimientos||[]).map(comprobanteDeCompra).filter(x=>x?.proveedor&&grupo(x.proveedor)===grupo(actual.proveedor));
+  const conocidos=new Set([actual.proveedor,...compras.filter(x=>x.cuit===actual.cuit).map(x=>x.proveedor)]);
+  return compras.some(x=>x.cuit?x.cuit!==actual.cuit:!conocidos.has(x.proveedor));
 }
 function origenCompraFactura(clave){
   return 'factura_compra/v1:'+JSON.stringify(clave);
@@ -7643,11 +7655,7 @@ function compraFacturaRegistrada(clave,movimientos){
   }));
   return registros.some(m=>{
     if(m.tipo!=='ingreso'||m.anulado||anulados.has(m.id)||anulados.has(m._v4id))return false;
-    let registrada=m.compraFactura;
-    if(!registrada?.comprobante){
-      const partes=String(m.motivo||'').match(/^Compra a proveedor — (.+) · Comprobante (.+?)(?: · Página ([1-9]\d*))?(?: \(\d+(?:[.,]\d+)? × \d+u\))?$/);
-      if(partes)registrada=claveComprobanteCompra(partes[1],partes[2],Number(partes[3])||null);
-    }
+    const registrada=comprobanteDeCompra(m);
     if(!registrada||registrada.pagina&&clave.pagina&&registrada.pagina!==clave.pagina)return false;
     const mismoProveedor=registrada.cuit&&clave.cuit?registrada.cuit===clave.cuit:registrada.proveedor&&registrada.proveedor===clave.proveedor;
     if(!mismoProveedor)return false;
