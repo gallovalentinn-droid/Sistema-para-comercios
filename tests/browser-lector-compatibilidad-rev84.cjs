@@ -1,4 +1,5 @@
 // Cliente REV83 real congelado desde eb468b0. Solo archivos locales y RPC simuladas.
+// Va comprimido porque GitHub Pages publica tests/: como .html era una app vieja abierta y conectada a producción.
 process.env.PW||='C:/Users/valen/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright';
 process.env.CHROME||='C:/Program Files/Google/Chrome/Application/chrome.exe';
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
@@ -7,7 +8,7 @@ const currentRevision=require('../integrity-manifest.json').packageRevision;
 fs.mkdirSync(path.join(temp,'beta/vendor'),{recursive:true});process.env.REV=temp;
 const {openShadow}=require('./browser-fixture/shadow.cjs');
 (async()=>{for(const width of [1366,390]){
- fs.copyFileSync(path.join(__dirname,'browser-fixture/legacy-rev83.html'),path.join(temp,'beta/index.html'));fs.copyFileSync(path.join(root,'beta/sw.js'),path.join(temp,'beta/sw.js'));
+ fs.writeFileSync(path.join(temp,'beta/index.html'),require('node:zlib').gunzipSync(fs.readFileSync(path.join(__dirname,'browser-fixture/legacy-rev83.fixture.gz'))));fs.copyFileSync(path.join(root,'beta/sw.js'),path.join(temp,'beta/sw.js'));
  fs.copyFileSync(path.join(root,'beta/vendor/xlsx-0.18.5.full.min.js'),path.join(temp,'beta/vendor/xlsx-0.18.5.full.min.js'));
  const h=await openShadow({width});try{const p=h.page;assert.equal(await p.evaluate(()=>MICOMERCIO_BUILD.packageRevision),83);
  await p.evaluate(()=>{window.__calls=0;sb.functions.invoke=async()=>{__calls++;return {error:{context:new Response(JSON.stringify({code:'CLIENTE_REQUIERE_ACTUALIZACION',diagnostic:{stage:'client',requestId:'00000000-0000-4000-8000-000000000001'}}),{status:426})}}};panelIngreso(true,'ia')});
