@@ -45,7 +45,7 @@ test('una lectura inequívoca de otro producto va primero y lo recordado segundo
 });
 test('también se detiene si coinciden código y texto, pero la lectura actual identifica otro producto',()=>{
   const {r}=leer('Coca Cola Original 2 L','Coca Cola Zero 2 L',{texto:'Coca Cola Zero 2 L',enCatalogo:['Coca Cola Zero 2 L']});
-  assert.equal(r.prodId,'');assert.equal(r.memoriaPorConfirmar,'lectura');
+  assert.equal(r.prodId,'');assert.equal(r.memoriaPorConfirmar,'asociacion');
 });
 test('si la factura deja de nombrar la variante que antes decía, se pregunta',()=>{
   for(const [nombre,actual] of [['Coca Cola Zero 2 L','COCA COLA 2LT'],['Fanta Naranja 500 ml','FANTA 500ML'],['Leche sin lactosa 1 L','LECHE 1LT']]){

@@ -70,6 +70,33 @@ async function probar(width,fiscal){
     await p.locator('#readerEdit0 .reader-stock-option').filter({hasText:'24'}).first().click();
     await confirmar();
     assert.deepEqual(await prod('naranja'),{stock:24,costo:50},'2 cajas de 12 a $1.200');
+
+    // 5 · Memoria que dejó mal una versión anterior: se corrige una vez, o se mantiene, y no se vuelve a preguntar.
+    await p.evaluate(pv=>{
+      db.productos.push(...[{id:'con',nombre:'Agua Norte con gas 500 ml'},{id:'sin',nombre:'Agua Norte sin gas 500 ml'}].map(x=>({ean:'',unidad:'unidad',stock:0,costo:100,precio:900,...x})));
+      const mem=rev70LeerMemoria(f3Estado.comercioId);
+      for(const codigo of ['7000','7001'])for(const texto of ['AGUA NORTE CON GAS 500 ML','AGUA NORTE SIN GAS 500 ML'])rev70Recordar(mem,{proveedor:pv,texto,codigo,ref:'con'});
+      rev70GuardarMemoria(f3Estado.comercioId,mem);
+    },pv);
+    const heredada=async(codigo,elegir)=>{
+      await abrir('AGUA NORTE SIN GAS 500 ML',codigo);
+      assert.deepEqual(await fila(),{prodId:'',motivo:'asociacion',pendiente:true});
+      assert.equal(await p.locator('#okRev').isEnabled(),false);
+      await p.click('[data-ux-edit="0"]');
+      assert.match(await caja.innerText(),/Revisemos una asociación anterior[\s\S]*Tu elección se recordará/);
+      assert.deepEqual(await caja.locator('button').evaluateAll(bs=>bs.map(b=>b.innerText.replace(/\s*\n\s*/g,' | '))),['Agua Norte sin gas 500 ml','Agua Norte con gas 500 ml | Lo que se cargó antes','Buscar otro producto']);
+      assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+      if(process.env.CAPTURAS)await p.screenshot({path:path.join(process.env.CAPTURAS,`asociacion-${width}.png`)});
+      await caja.getByRole('button',{name:elegir}).click();await confirmar();
+      await abrir('AGUA NORTE SIN GAS 500 ML',codigo);
+      return fila();
+    };
+    const movimientos=await p.evaluate(()=>JSON.stringify(db.movs));
+    assert.deepEqual(await heredada('7000','Agua Norte con gas 500 ml'),{prodId:'con',motivo:'',pendiente:false},'la mantuvo a propósito');
+    await p.evaluate(pv=>{const mem=rev70LeerMemoria(f3Estado.comercioId);for(const k of Object.keys(mem.filas))if(mem.filas[k].tx.startsWith('ok:'))delete mem.filas[k];rev70GuardarMemoria(f3Estado.comercioId,mem);},pv);
+    assert.deepEqual(await heredada('7001','Agua Norte sin gas 500 ml'),{prodId:'sin',motivo:'',pendiente:false},'la corrigió');
+    assert.deepEqual([await prod('con'),await prod('sin')],[{stock:2,costo:600},{stock:2,costo:600}]);
+    assert.ok((await p.evaluate(()=>JSON.stringify(db.movs))).startsWith(movimientos.slice(0,-1)),'las compras anteriores no cambian');
     assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'sin desborde horizontal');
     assert.deepEqual(h.errors.filter(m=>m.startsWith('pageerror')),[]);
     console.log(`Código conocido ${fiscal?'con':'sin'} CUIT aprobado a ${width} px`);
