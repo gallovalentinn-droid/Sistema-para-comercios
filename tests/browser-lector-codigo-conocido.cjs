@@ -93,8 +93,15 @@ async function probar(width,fiscal){
     };
     const movimientos=await p.evaluate(()=>JSON.stringify(db.movs));
     assert.deepEqual(await heredada('7000','Agua Norte con gas 500 ml'),{prodId:'con',motivo:'',pendiente:false},'la mantuvo a propósito');
-    await p.evaluate(pv=>{const mem=rev70LeerMemoria(f3Estado.comercioId);for(const k of Object.keys(mem.filas))if(mem.filas[k].tx.startsWith('ok:'))delete mem.filas[k];rev70GuardarMemoria(f3Estado.comercioId,mem);},pv);
+    // La excepción es de ese artículo: otro código, o ninguno, se vuelve a preguntar.
+    for(const codigo of ['9988','']){
+      await abrir('AGUA NORTE SIN GAS 500 ML',codigo);
+      assert.deepEqual(await fila(),{prodId:'',motivo:'asociacion',pendiente:true},'código «'+codigo+'»');
+      assert.equal(await p.locator('#okRev').isEnabled(),false);
+    }
     assert.deepEqual(await heredada('7001','Agua Norte sin gas 500 ml'),{prodId:'sin',motivo:'',pendiente:false},'la corrigió');
+    await abrir('AGUA NORTE SIN GAS 500 ML','7000');
+    assert.deepEqual(await fila(),{prodId:'con',motivo:'',pendiente:false},'cada código conserva su producto');
     assert.deepEqual([await prod('con'),await prod('sin')],[{stock:2,costo:600},{stock:2,costo:600}]);
     assert.ok((await p.evaluate(()=>JSON.stringify(db.movs))).startsWith(movimientos.slice(0,-1)),'las compras anteriores no cambian');
     assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'sin desborde horizontal');

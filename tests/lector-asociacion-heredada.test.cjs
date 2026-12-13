@@ -68,7 +68,7 @@ test('la decisión revisada viaja en la tabla actual, sin campos nuevos y sin co
   const x=armar('bajo CUIT','Agua Norte con gas 500 ml',['AGUA NORTE SIN GAS 500 ML']),r=x.leer('AGUA NORTE SIN GAS 500 ML'),antes=Object.keys(x.mem.filas);
   x.confirmar(r,'recordado');
   const nuevas=Object.keys(x.mem.filas).filter(k=>!antes.includes(k));assert.equal(nuevas.length,1);
-  const f=x.mem.filas[nuevas[0]];assert.equal(nuevas[0],`${f.pv}|${f.tx}`);assert.equal(f.tx,'ok:agua norte sin gas 500 ml');
+  const f=x.mem.filas[nuevas[0]];assert.equal(nuevas[0],`${f.pv}|${f.tx}`);assert.equal(f.tx,'ok:cod:1045:agua norte sin gas 500 ml');
   assert.ok(f.tx.length<=220&&f.ref==='recordado'&&f.upb===1&&f.usos===1&&f.pend===true);
   // Si después otro equipo cambia el producto de ese texto, la revisión anterior deja de valer.
   x.mem.filas[`${f.pv}|agua norte sin gas 500 ml`].ref='otro';x.mem.filas[`${f.pv}|cod:1045`].ref='otro';
