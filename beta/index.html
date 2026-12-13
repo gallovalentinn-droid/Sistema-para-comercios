@@ -8387,17 +8387,24 @@ function rev115Contradiccion({texto,producto,textos,exacto,leer}){
     return otro&&otro!==producto&&!rev115ContradiceDescripcion(texto,otro,[])?'lectura':'';
   }
   const lectura=leer?.()?.producto||null;
-  return lectura&&lectura!==producto?'lectura':rev115ContradiceDescripcion(texto,producto,textos);
+  return lectura&&lectura!==producto?'lectura':rev115ContradiceDescripcion(texto,producto,textos,lectura===producto);
 }
 // Todo lo que distingue a un producto de otro parecido. Además de las palabras del emparejador incluye lo que este
 // descarta como ruido y acá decide: «sin azúcar», «con gas», la letra de «Vitamina C» y el talle.
+const REV115_ABREV={tto:['tinto'],ddl:['dulce','leche']};
+// Envase o rubro que el catálogo suele agregar, y la variante básica: si la factura los omite, no dice que sea otro producto.
+// Solo se usa cuando la lectura sin memoria llega por su cuenta al mismo producto. «Común», «premium» o «concentrado» no
+// están porque sí separan productos, y si la factura nombra otro envase u otra variante también se pregunta.
+const REV115_OMISIBLES=new Set(['cigarrillo','cigarrillos','snack','snacks','lata','botella','original','clasico']);
 function rev115Rasgos(s){
-  const tk=rev70Tokens(s),rasgos=[...tk.palabras,...tk.talles.map(t=>'talle:'+t)];
+  const tk=rev70Tokens(s),rasgos=[...tk.palabras.filter(w=>w!=='al').flatMap(w=>REV115_ABREV[w]||[w]),...tk.talles.map(t=>'talle:'+t)];
   const t=rev70Base(s).replace(new RegExp(`\\d+(?:[.,]\\d+)?\\s*(${REV72_UNIDADES})(?![a-wyz])`,'g'),' ')
     .replace(/\b([cs])(?=\s*\/?\s*[a-z]{2,})(?![a-z])/g,(_,l)=>l==='s'?'sin ':'con ').replace(/[^a-z0-9]+/g,' ');
   for(const [,signo,w] of t.matchAll(/\b(con|sin) ([a-z]{2,})/g))if(signo==='sin'||REV70_RUIDO.has(w))rasgos.push(signo+':'+w);
   for(const w of t.split(' '))if(/^[a-z]$/.test(w)&&!/[xuy]/.test(w))rasgos.push('letra:'+w);
-  return {rasgos:[...new Set(rasgos)],items:rev74Items({medidas:rev73Medidas(s),numeros:tk.numeros,packs:tk.packs,pegados:tk.pegados})};
+  // Dos palabras seguidas que el otro texto escribe juntas: «LA SERRANITA» y «Laserranita».
+  const ws=t.trim().split(' '),juntas=ws.slice(1).map((w,i)=>({junta:ws[i]+w,partes:[ws[i],w]})).filter(x=>x.junta.length>=6&&/^[a-z]+$/.test(x.junta));
+  return {juntas,rasgos:[...new Set(rasgos)],items:rev74Items({medidas:rev73Medidas(s),numeros:tk.numeros,packs:tk.packs,pegados:tk.pegados})};
 }
 // Igual, plural o abreviatura. Una letra cambiada (PAPAS / PIPAS) no confirma identidad, y una palabra más larga que la
 // recordada tampoco: «COCACOLAZERO» trae algo más que «Coca».
@@ -8408,10 +8415,14 @@ function rev115MismoRasgo(leido,ref){
 // ¿El texto de la factura describe al producto recordado? No mide parecido: un solo dato sin explicar alcanza para preguntar.
 // - lo que la factura dice tiene que estar en el nombre del producto o en un texto con el que ya se lo compró;
 // - y tiene que nombrar por completo al producto o a uno de esos textos: si falta «Zero», puede ser otro.
-function rev115ContradiceDescripcion(texto,producto,anteriores){
+// `coincide`: la lectura sin memoria identificó con seguridad al mismo producto.
+function rev115ContradiceDescripcion(texto,producto,anteriores,coincide=false){
   const leido=rev115Rasgos(texto),refs=[producto.nombre,...anteriores].map(rev115Rasgos);
-  if(!leido.rasgos.length||!leido.rasgos.every(w=>refs.some(r=>r.rasgos.some(v=>rev115MismoRasgo(w,v)))))return 'descripcion';
-  const completas=refs.filter(r=>r.rasgos.length&&r.rasgos.every(v=>leido.rasgos.some(w=>rev115MismoRasgo(w,v))));
+  const pegada=(w,a,b)=>a.juntas.some(x=>x.junta===w)||b.juntas.some(x=>x.partes.includes(w)&&a.rasgos.includes(x.junta));
+  const explica=(w,r)=>r.rasgos.some(v=>rev115MismoRasgo(w,v))||pegada(w,r,leido);
+  const nombra=(v,r)=>leido.rasgos.some(w=>rev115MismoRasgo(w,v))||pegada(v,leido,r)||coincide&&r===refs[0]&&REV115_OMISIBLES.has(v);
+  if(!leido.rasgos.length||!leido.rasgos.every(w=>refs.some(r=>explica(w,r))))return 'descripcion';
+  const completas=refs.filter(r=>r.rasgos.length&&r.rasgos.every(v=>nombra(v,r)));
   if(!completas.length)return 'descripcion';
   // Las unidades por caja identifican al producto solo si figuran en su nombre. Si no, se revisan como stock.
   const conPack=refs[0].items.some(d=>d.k==='p'),datos=x=>x.items.filter(d=>d.k!=='p'||conPack);
