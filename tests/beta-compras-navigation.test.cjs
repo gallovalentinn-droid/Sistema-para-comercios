@@ -156,6 +156,7 @@ test('revisar una factura con un producto nuevo no cambia el catálogo hasta con
   vm.runInContext(html.slice(html.indexOf('/* REV70_EMPAREJADOR_START */'), html.indexOf('/* REV70_MEMORIA_END */')), context);
   // REV54: la revisión guarda una copia del paso anterior para poder volver.
   vm.runInContext(html.slice(html.indexOf('let facturaIA=null;'), html.indexOf('function abrirRevisionFactura(')), context);
+  vm.runInContext(html.slice(html.indexOf('/* REV115_ESCANEO_START */'), html.indexOf('/* REV115_ESCANEO_END */')), context);
   vm.runInContext(functionSource(html, 'abrirRevisionFactura'), context);
   context.abrirRevisionFactura({items:[{producto:'Nuevo artículo',cantidad:2,precioUnit:500}], proveedor:'Proveedor'});
   vm.runInContext(`Object.assign(revisionFactura[0],{prodId:'__nuevo__',unidadNueva:'unidad',precioVentaNuevo:'900'})`, context);
