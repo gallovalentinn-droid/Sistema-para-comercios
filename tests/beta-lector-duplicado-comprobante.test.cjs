@@ -68,11 +68,12 @@ test('el contrato V4 transmite y proyecta la identidad estructurada del comproba
   assert.equal(ctx.compraFacturaDesdeOrigen('factura_compra/v1:{'),null);
 });
 
-test('el aviso de actualización reconoce al candidato desde REV111 y REV112',()=>{
+test('el aviso de actualización reconoce al candidato desde REV111, REV112 y REV113',()=>{
   vm.runInContext(bloque('f62RevisionNueva','f62PuedeActualizar'),ctx);
   const sw=fs.readFileSync(path.join(__dirname,'../beta/sw.js'),'utf8');
-  assert.equal(ctx.f62RevisionNueva(sw,111),113);
-  assert.equal(ctx.f62RevisionNueva(sw,112),113);
+  assert.equal(ctx.f62RevisionNueva(sw,111),114);
+  assert.equal(ctx.f62RevisionNueva(sw,112),114);
+  assert.equal(ctx.f62RevisionNueva(sw,113),114);
 });
 
 test('la proyección conserva la identidad canónica sin volver a quitar palabras',()=>{

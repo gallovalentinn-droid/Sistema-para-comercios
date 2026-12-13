@@ -1257,8 +1257,8 @@ body:has(.ov.reader-v2) #mcLectorLaboratorio{display:none!important}
 const MICOMERCIO_BUILD=Object.freeze({
   version:'6.0.0-f6-rc2',
   phase:'F6',
-  packageRevision:113,
-  packageEdition:'2026-12-09-rev113-lector-pantallas-bajas-r1',
+  packageRevision:114,
+  packageEdition:'2026-12-12-maestros-rev114-r2',
   baseBuild:'5.0.0-f5-rc2',
   projectionContract:'f5-projection-v1',
   configContract:'11-canonical+6-legacy-only',
@@ -2559,13 +2559,78 @@ async function f3ReactivarDependenciasPorMaestro(masterOp){
     await idbTx(tx);return n;
   });
 }
+function f3MarcarRecuperacionMaestro(op){
+  const tabla=({maestro_producto_upsert_v4:'productos',maestro_cliente_upsert_v4:'clientes',maestro_promocion_upsert_v4:'promociones',maestro_combo_upsert_v4:'combos'})[op&&op.operationType];
+  if(!tabla)return;
+  const error=String(op.ultimoError||''),legacy=/\b23505\b/.test(error)&&new RegExp('\\b'+tabla+'_(?:pkey|comercio_id_id_key)\\b').test(error);
+  if(!op.recuperacionMaestro&&(legacy||op.f33&&op.f33.reintentadoAt))op.recuperacionMaestro={origen:legacy?'legacy_23505':'f33'};
+}
+async function f3GuardarMaestroCanonico(op,tabla,row){
+  const cid=String(op.comercioId||''),id=String(row&&row.id||'');
+  if(!cid||!id||String(row&&row.comercio_id||'')!==cid)throw new Error('F3_MAESTRO_IDENTIDAD_INVALIDA');
+  // Solo recuperación: nunca convertir el reloj de otra caja en una regla que
+  // descarte ediciones nuevas. La marca ya persiste fuera del payload original.
+  const recuperada=!!(op.recuperacionMaestro||op.f33&&op.f33.reintentadoAt);
+  const buscar=async()=>{
+    const {data,error}=await sb.from(tabla).select('id,legacy_id,updated_at_device,updated_at_server,deleted_at').eq('comercio_id',cid).eq('id',id).maybeSingle();
+    if(error)throw error;return data;
+  };
+  const superada=async actual=>{
+    if(!recuperada)return null;
+    if(actual.deleted_at)return {id,superada:true,razon:'borrado_remoto'};
+    const seq=Number(op.localSeq)||0;
+    if(seq>0&&op.deviceId){
+      const posterior=(await f3LeerOutbox()).find(o=>o.estado==='confirmado_v4'&&o.comercioId===op.comercioId&&o.deviceId===op.deviceId&&o.operationType===op.operationType&&String(o.entityId||'')===String(op.entityId||id)&&Number(o.localSeq)>seq);
+      if(posterior)return {id,superada:true,razon:'orden_local_confirmado',operationIdPosterior:posterior.operationId};
+    }
+    // Compatibilidad con las operaciones de REV111: no guardaban versión base.
+    // Esta evidencia por fecha no demuestra orden entre relojes desfasados.
+    const remota=Date.parse(actual.updated_at_device||actual.updated_at_server||''),fecha=Date.parse(row.updated_at_device||'');
+    if(!Number.isFinite(remota)||!Number.isFinite(fecha))throw new Error('F3_MAESTRO_RECUPERACION_SIN_VERSION');
+    return remota>fecha?{id,superada:true,razon:'edicion_remota_posterior',fechaRemota:actual.updated_at_device||actual.updated_at_server}:null;
+  };
+  const actualizar=async actual=>{
+    const yaSuperada=await superada(actual);if(yaSuperada)return yaSuperada;
+    // Estas identidades pertenecen a la fila del servidor, también al recuperar
+    // payloads antiguos que llevaban el ID local v4:<uuid> como legacy_id.
+    const cambios={...row};delete cambios.id;delete cambios.comercio_id;delete cambios.legacy_id;
+    let q=sb.from(tabla).update(cambios).eq('comercio_id',cid).eq('id',id);
+    if(recuperada){
+      for(const campo of ['updated_at_device','updated_at_server'])q=actual[campo]==null?q.is(campo,null):q.eq(campo,actual[campo]);
+      q=q.is('deleted_at',null);
+    }
+    const {data,error}=await q.select('id').maybeSingle();
+    if(error)throw error;
+    if(!data||String(data.id)!==id){
+      // Releer una sola vez: otra edición/borrado pudo llegar entre SELECT y
+      // UPDATE. Un cero por permisos sigue siendo un error, no una confirmación.
+      if(recuperada){const ahora=await buscar(),r=ahora&&await superada(ahora);if(r)return r;}
+      throw new Error('F3_MAESTRO_ACTUALIZACION_NO_CONFIRMADA');
+    }
+    return {id};
+  };
+  const actual=await buscar();if(actual)return actualizar(actual);
+  // Una fila descargada no se convierte en un alta si desapareció o dejó de
+  // ser visible. Las altas locales normales sí conservan su legacy legítimo.
+  if(!row.legacy_id||String(row.legacy_id)==='v4:'+id)throw new Error('F3_MAESTRO_CANONICO_AUSENTE');
+  const {data,error}=await sb.from(tabla).insert(row).select('id').single();
+  if(error){
+    // Carrera entre lectura e inserción: recuperar solo si ahora puede leerse
+    // esa misma identidad dentro del comercio. Nunca reubicar una fila ajena.
+    if(f3CodigoError(error)==='23505'&&f3EsExcepcionManual(error,op)){const encontrada=await buscar();if(encontrada)return actualizar(encontrada);}
+    throw error;
+  }
+  if(!data||String(data.id)!==id)throw new Error('F3_MAESTRO_ACTUALIZACION_NO_CONFIRMADA');
+  return {id};
+}
 async function f3EnviarOperacion(op){
   const t=op.operationType,p=op.payload,cid=op.comercioId;
-  if(t==='maestro_producto_upsert_v4'){const {error}=await sb.from('productos').upsert(p,{onConflict:'comercio_id,legacy_id'});if(error)throw error;return {id:p.id};}
-  if(t==='maestro_cliente_upsert_v4'){const {error}=await sb.from('clientes').upsert(p,{onConflict:'comercio_id,legacy_id'});if(error)throw error;return {id:p.id};}
-  if(t==='maestro_promocion_upsert_v4'){const {error}=await sb.from('promociones').upsert(p,{onConflict:'comercio_id,legacy_id'});if(error)throw error;return {id:p.id};}
+  if(t==='maestro_producto_upsert_v4')return f3GuardarMaestroCanonico(op,'productos',p);
+  if(t==='maestro_cliente_upsert_v4')return f3GuardarMaestroCanonico(op,'clientes',p);
+  if(t==='maestro_promocion_upsert_v4')return f3GuardarMaestroCanonico(op,'promociones',p);
   if(t==='maestro_combo_upsert_v4'){
-    const {error:e1}=await sb.from('combos').upsert(p.row,{onConflict:'comercio_id,legacy_id'});if(e1)throw e1;
+    if(!Array.isArray(p.items||[])||(p.items||[]).some(x=>String(x.comercio_id)!==String(cid)||String(x.combo_id)!==String(p.row.id)))throw new Error('F3_MAESTRO_IDENTIDAD_INVALIDA');
+    const cabecera=await f3GuardarMaestroCanonico(op,'combos',p.row);if(cabecera.superada)return cabecera;
     const {error:e2}=await sb.from('combo_items').delete().eq('comercio_id',cid).eq('combo_id',p.row.id);if(e2)throw e2;
     if((p.items||[]).length){const {error:e3}=await sb.from('combo_items').insert(p.items);if(e3)throw e3;}
     return {id:p.row.id};
@@ -2653,9 +2718,11 @@ function f3EsDependencia(e){
   // PERMISO_REQUERIDO_PRODUCTOS_EDITAR no es una dependencia de maestro.
   return c==='23503'||/foreign key|\bCLIENTE_INVALIDO\b|\bF3_DEPENDENCIA_NO_MIGRADA\b|\bDEPENDENCIA_NO_MIGRADA\b/i.test(m);
 }
-function f3EsExcepcionManual(e){
+function f3EsExcepcionManual(e,op){
   const m=f3MensajeError(e);
-  return ['42501','23514'].includes(f3CodigoError(e))||/\bPERMISO_REQUERIDO_[A-Z_]+\b|permission denied|row-level security|\bPAGO_SUPERA_DEUDA\b|\bVENTA_FIADA_CON_PAGOS_NO_ANULABLE\b|\bF3_SESION_REMOTA_ABIERTA_DISTINTA\b|\bSESION_CAJA_NO_ABIERTA\b|\bF5_SEGMENT_ALREADY_CLOSED\b|\bTIPO_MOVIMIENTO_RESERVADO\b|\bOPERATION_TYPE_CONFLICT\b|\bREV52_[A-Z_]+\b/i.test(m);
+  const tabla=({maestro_producto_upsert_v4:'productos',maestro_cliente_upsert_v4:'clientes',maestro_promocion_upsert_v4:'promociones',maestro_combo_upsert_v4:'combos'})[op&&op.operationType];
+  const identidad=tabla&&f3CodigoError(e)==='23505'&&new RegExp('\\b'+tabla+'_(?:pkey|comercio_id_id_key)\\b').test(m);
+  return !!identidad||['42501','23514'].includes(f3CodigoError(e))||/\bF3_MAESTRO_(?:IDENTIDAD_INVALIDA|CANONICO_AUSENTE|ACTUALIZACION_NO_CONFIRMADA|RECUPERACION_SIN_VERSION)\b|\bPERMISO_REQUERIDO_[A-Z_]+\b|permission denied|row-level security|\bPAGO_SUPERA_DEUDA\b|\bVENTA_FIADA_CON_PAGOS_NO_ANULABLE\b|\bF3_SESION_REMOTA_ABIERTA_DISTINTA\b|\bSESION_CAJA_NO_ABIERTA\b|\bF5_SEGMENT_ALREADY_CLOSED\b|\bTIPO_MOVIMIENTO_RESERVADO\b|\bOPERATION_TYPE_CONFLICT\b|\bREV52_[A-Z_]+\b/i.test(m);
 }
 function f3AgotarReintentos(op,razon){
   op.estado='dead_letter_v4';op.nextAttemptAt=null;
@@ -2684,7 +2751,9 @@ async function f3LeerOutbox(){
 async function f3LimpiarConfirmados(){
   return encolarPersistenciaIdb(async()=>{
     const d=await abrirIdb();const tx=d.transaction(F1_OUTBOX_STORE,'readwrite');const os=tx.objectStore(F1_OUTBOX_STORE);const all=await idbReq(os.getAll());const corte=Date.now()-F3_CONFIRM_RETENTION_MS;
-    all.forEach(o=>{if(o.estado==='confirmado_v4'&&Date.parse(o.confirmedAt||o.createdAt||0)<corte)os.delete(o.operationId);});await idbTx(tx);return true;
+    const anteriores=all.filter(o=>String(o.operationType||'').startsWith('maestro_')&&!['confirmado_v4','descartada_v4'].includes(o.estado));
+    const evidenciaNecesaria=o=>o.deviceId&&Number(o.localSeq)>0&&anteriores.some(a=>a.comercioId===o.comercioId&&a.deviceId===o.deviceId&&a.operationType===o.operationType&&a.entityId===o.entityId&&Number(a.localSeq)>0&&Number(a.localSeq)<Number(o.localSeq));
+    all.forEach(o=>{if(o.estado==='confirmado_v4'&&!(o.resultado&&o.resultado.superada)&&!evidenciaNecesaria(o)&&Date.parse(o.confirmedAt||o.createdAt||0)<corte)os.delete(o.operationId);});await idbTx(tx);return true;
   });
 }
 
@@ -2695,6 +2764,9 @@ async function f3ProcesarUna(op){
   if(f3SyncPausa())return false;
   const syncScope=f3SyncScope();
   try{
+    // Persistir antes de cualquier petición: si el próximo error es de red,
+    // no debe borrar la evidencia de que se recupera un fallo de identidad viejo.
+    f3MarcarRecuperacionMaestro(op);
     op.estado='enviando_v4';op.lastAttemptAt=new Date().toISOString();await f3ActualizarOutbox(op);
     if(op.session) await f3AsegurarSesionRemota(op.session,op);
     const dep=await f3DependenciasDetalle(op);
@@ -2723,6 +2795,7 @@ async function f3ProcesarUna(op){
     op.estado='confirmado_v4';op.confirmedAt=new Date().toISOString();op.resultado=clonarLocal(data);op.ultimoError=null;op.nextAttemptAt=null;
     f3MarcarCierreConfirmado(op);
     await f3ActualizarOutbox(op);
+    if(data&&data.superada)aviso(data.razon==='borrado_remoto'?'Conservamos el registro eliminado. La edición anterior quedó guardada y no lo restauró.':'Conservamos la edición posterior que ya estaba guardada. La edición anterior no la reemplazó.');
     if(String(op.operationType||'').startsWith('maestro_')) await f3ReactivarDependenciasPorMaestro(op);
     return true;
   }catch(e){
@@ -2736,7 +2809,7 @@ async function f3ProcesarUna(op){
     op.ultimoError=f3MensajeError(e);
     if(f3EsLicencia(e)){
       op.estado='pausado_licencia_v4';op.nextAttemptAt=null;
-    }else if(f3EsExcepcionManual(e)){
+    }else if(f3EsExcepcionManual(e,op)){
       op.estado='esperando_excepcion_v4';op.nextAttemptAt=null;
       aviso(/F5_SEGMENT_ALREADY_CLOSED/i.test(op.ultimoError)
         ? 'El servidor ya tiene un cierre para este turno. El cierre local quedó guardado para revisión.'
