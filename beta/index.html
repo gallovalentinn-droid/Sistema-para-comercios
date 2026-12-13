@@ -1121,7 +1121,7 @@ body:has(.ov.reader-v2) #mcLectorLaboratorio{display:none!important}
 .reader-more-options[hidden]{display:none!important}
 
 /* Una pregunta por vez, con controles simples. */
-.reader-editor [hidden],.reader-catalog-results[hidden]{display:none!important}.reader-editor[data-mode=product] .reader-panel-product{margin-bottom:24px}.reader-editor[data-mode=product] .reader-field-label{font-size:18px;font-weight:650;color:var(--tema-texto,var(--txt))}.reader-editor[data-mode=product] .reader-fields{display:block}.reader-editor[data-mode=product] .reader-field[data-label="Emparejado con"]{gap:10px}.reader-catalog-results{gap:0;border:1px solid var(--tema-borde,var(--line));border-radius:9px;max-height:240px;overflow:auto}.reader-v2 .reader-catalog-option{background:var(--tema-papel,var(--paper));border:0;border-bottom:1px solid var(--tema-borde,var(--line));border-radius:0;padding:10px 76px 10px 12px;min-height:48px}.reader-v2 .reader-catalog-option:last-child{border-bottom:0}.reader-v2 .reader-catalog-option[aria-selected=true]{background:var(--tema-superficie,var(--paper))}.reader-search-empty{display:block;padding:12px}.reader-v2 .reader-create-product{border:0!important;justify-content:flex-start!important;padding:8px 0!important;color:var(--tema-info-texto,var(--primary))!important;background:transparent!important;font-weight:500;min-height:44px}.reader-stock-step{margin:14px 0 0}.reader-stock-step h4{font-size:20px;margin:0 0 8px}.reader-stock-step>p{font-size:13px;margin:0 0 20px;color:var(--tema-secundario,var(--muted))}.reader-stock-option{display:flex;align-items:center;gap:12px;padding:14px 0;border-bottom:1px solid var(--tema-borde,var(--line));min-height:64px;cursor:pointer}.reader-stock-option>input{width:20px;height:20px;margin:0;flex-shrink:0;accent-color:var(--tema-verde,var(--verde))}.reader-stock-option strong{display:block;font-size:15px;font-weight:600}.reader-stock-option small{display:block;margin-top:4px;font-size:12px;color:var(--tema-secundario,var(--muted))}.reader-editor[data-mode=stock] .reader-change-product{margin-bottom:6px}
+.reader-editor [hidden],.reader-catalog-results[hidden]{display:none!important}.reader-editor[data-mode=product] .reader-panel-product{margin-bottom:24px}.reader-editor[data-mode=product] .reader-field-label{font-size:18px;font-weight:650;color:var(--tema-texto,var(--txt))}.reader-editor[data-mode=product] .reader-fields{display:block}.reader-editor[data-mode=product] .reader-field[data-label="Emparejado con"]{gap:10px}.reader-catalog-results{gap:0;border:1px solid var(--tema-borde,var(--line));border-radius:9px;max-height:240px;overflow:auto}.reader-v2 .reader-catalog-option{background:var(--tema-papel,var(--paper));border:0;border-bottom:1px solid var(--tema-borde,var(--line));border-radius:0;padding:10px 76px 10px 12px;min-height:48px}.reader-v2 .reader-catalog-option:last-child{border-bottom:0}.reader-v2 .reader-catalog-option[aria-selected=true]{background:var(--tema-superficie,var(--paper))}.reader-search-empty{display:block;padding:12px}.reader-remembered{display:grid;gap:8px}.reader-remembered .btn{justify-content:flex-start;text-align:left;white-space:normal;min-height:44px}.reader-v2 .reader-create-product{border:0!important;justify-content:flex-start!important;padding:8px 0!important;color:var(--tema-info-texto,var(--primary))!important;background:transparent!important;font-weight:500;min-height:44px}.reader-stock-step{margin:14px 0 0}.reader-stock-step h4{font-size:20px;margin:0 0 8px}.reader-stock-step>p{font-size:13px;margin:0 0 20px;color:var(--tema-secundario,var(--muted))}.reader-stock-option{display:flex;align-items:center;gap:12px;padding:14px 0;border-bottom:1px solid var(--tema-borde,var(--line));min-height:64px;cursor:pointer}.reader-stock-option>input{width:20px;height:20px;margin:0;flex-shrink:0;accent-color:var(--tema-verde,var(--verde))}.reader-stock-option strong{display:block;font-size:15px;font-weight:600}.reader-stock-option small{display:block;margin-top:4px;font-size:12px;color:var(--tema-secundario,var(--muted))}.reader-editor[data-mode=stock] .reader-change-product{margin-bottom:6px}
 @media(min-width:901px){.reader-inspector[data-mode=product],.reader-inspector[data-mode=unit],.reader-inspector[data-mode=weight],.reader-inspector[data-mode=stock]{top:50%;bottom:auto;transform:translate(-50%,-50%);width:min(640px,calc(100vw - 64px));height:min(620px,calc(100dvh - 64px))}.reader-inspector[data-mode=stock]{height:min(540px,calc(100dvh - 64px))}}
 
 .reader-inspector:not([data-mode=review]) .reader-panel-done,.reader-inspector:not([data-mode=review]) .reader-done-reason{display:none!important}
@@ -7610,6 +7610,12 @@ function claveComprobanteCompra(proveedor,numero,pagina=null,proveedorCuit=null)
   }:{texto:crudo};
   return {proveedor:nombre,cuit,comprobante,pagina:Number.isSafeInteger(pagina)&&pagina>0?pagina:null};
 }
+// Cada compra confirmada guarda juntos el nombre y el CUIT: si el mismo nombre ya figuró con otro CUIT, el nombre solo no alcanza.
+function proveedorConOtroCuitEnCompras(parsed,movimientos){
+  const actual=claveComprobanteCompra(parsed?.proveedor,'1',null,parsed?.proveedorCuit);
+  if(!actual?.proveedor||!actual.cuit)return false;
+  return (movimientos||[]).some(m=>m?.compraFactura?.cuit&&m.compraFactura.proveedor===actual.proveedor&&m.compraFactura.cuit!==actual.cuit);
+}
 function origenCompraFactura(clave){
   return 'factura_compra/v1:'+JSON.stringify(clave);
 }
@@ -8324,15 +8330,51 @@ function rev70GuardarMemoria(cid,mem){
   if(!cid)return;
   try{localStorage.setItem(REV70_ALIAS_LS+cid,JSON.stringify(mem));}catch(_e){}
 }
-// Busca primero por código de artículo, después por el texto exacto del mismo proveedor,
-// y por último el mismo texto con otro nombre de proveedor si todas las veces fue el mismo producto.
-function rev70BuscarEnMemoria(mem,{proveedor='',texto='',codigo=''},productos){
+// Busca primero por código de artículo, después por el texto exacto del mismo proveedor, después lo guardado con su
+// nombre anterior, y por último el mismo texto con otro nombre de proveedor si todas las veces fue el mismo producto.
+// REV115: asociaciones que se guardaron con el nombre del proveedor, antes de leer su CUIT. Solo con el nombre exacto
+// (nunca parecido) y si código, descripción y presentación no se contradicen. Ante una duda devuelve las opciones para que
+// decida la persona. No hereda el bulto: al confirmar la compra, la decisión queda guardada bajo el CUIT.
+function rev115BuscarPorNombreAnterior(filas,{pv,cod,tx,texto,nombreAnterior,nombreAmbiguo},productos){
+  const anterior=rev70ClaveProveedor(nombreAnterior);
+  if(!anterior||anterior===pv||!/^cuit \d{11}$/.test(pv))return null;
+  const buscar=k=>{const f=k&&filas[`${anterior}|${k}`],p=f&&rev70ProductoDeRef(f.ref,productos);return p?{f,p}:null;};
+  const porCodigo=buscar(cod),porTexto=buscar(tx),hallados=[porCodigo,porTexto].filter(Boolean);
+  if(!hallados.length)return null;
+  const producto=hallados[0].p,opciones=[...new Set(hallados.map(h=>h.p))];
+  const delMismo=Object.values(filas).filter(f=>f&&f.pv===anterior&&rev70ProductoDeRef(f.ref,productos)===producto);
+  const esCodigo=f=>String(f.tx).startsWith('cod:');
+  let confirmar='';
+  if(nombreAmbiguo)confirmar='proveedor';
+  else if(opciones.length>1)confirmar='codigo-texto';
+  else if(!porTexto){
+    if(![producto.nombre,...delMismo.filter(f=>!esCodigo(f)).map(f=>f.tx)].some(t=>rev115DescripcionCompatible(texto,t)))confirmar='descripcion';
+  }else if(!porCodigo){
+    if(cod&&delMismo.some(esCodigo))confirmar='codigo-distinto';
+    else{
+      const ajenos=Object.values(filas).filter(f=>f&&f.tx===tx&&f.pv!==anterior).map(f=>rev70ProductoDeRef(f.ref,productos)).filter(p=>p&&p!==producto);
+      if(ajenos.length){confirmar='otro-proveedor';opciones.push(...new Set(ajenos));}
+    }
+  }
+  const decision=hallados.map(h=>h.f).find(f=>f.modoStock&&f.packDetectado);
+  return {producto,opciones,confirmar,via:'nombre-anterior',upb:null,modoStock:null,packDetectado:null,
+    stockSinConfirmar:hallados.some(h=>Number(h.f.upb)>1),
+    bultoAnterior:decision?{upb:Math.max(1,Math.floor(Number(decision.upb))||1),packDetectado:decision.packDetectado}:null};
+}
+// Al menos la mitad de las palabras del texto más corto, aceptando abreviaturas («choc» por «chocolate»).
+function rev115DescripcionCompatible(a,b){
+  const palabras=s=>[...new Set(rev70Tokens(s).palabras.filter(w=>w.length>=3))];
+  const [corto,largo]=[palabras(a),palabras(b)].sort((x,y)=>x.length-y.length);
+  return corto.length>0&&corto.filter(w=>largo.some(v=>v.startsWith(w)||w.startsWith(v))).length*2>=corto.length;
+}
+function rev70BuscarEnMemoria(mem,{proveedor='',texto='',codigo='',nombreAnterior='',nombreAmbiguo=false},productos){
   const filas=(mem&&mem.filas)||{};
   const pv=rev70ClaveProveedor(proveedor),cod=rev70ClaveCodigo(codigo),tx=rev70ClaveAlias(texto);
   const usar=(f,via)=>{const p=f&&rev70ProductoDeRef(f.ref,productos);return p?{producto:p,upb:Math.max(1,Math.floor(Number(f.upb))||1),via,modoStock:f.modoStock||null,packDetectado:f.packDetectado??null}:null;};
   if(cod){const r=usar(filas[`${pv}|${cod}`],'codigo');if(r)return r;}
   if(!tx)return null;
   const directo=usar(filas[`${pv}|${tx}`],'texto');if(directo)return directo;
+  const anterior=rev115BuscarPorNombreAnterior(filas,{pv,cod,tx,texto,nombreAnterior,nombreAmbiguo},productos);if(anterior)return anterior;
   const otros=Object.values(filas).filter(f=>f&&f.tx===tx&&rev70ProductoDeRef(f.ref,productos));
   // REV71: de otro proveedor solo se toma el producto (y solo si todas las memorias coinciden).
   // El bulto es del embalaje de cada proveedor: no se hereda, queda el que leyó la IA.
@@ -8657,6 +8699,8 @@ function rev86AplicarStockAutomatico(r,p){
     count=/\b(pack|caja|bolsa|bulto|display|blister|tira|paquete|atado|cart[oó]n)\b/i.test(p.nombre||'')?1:presentation.count;
   }
   else if(!(catalog.count>1)&&!(/\b(pack|caja|bolsa|bulto|display|blister|tira|paquete|atado|cart[oó]n)\b/i.test(p.nombre||''))&&(/\b(botella|lata|suelto|individual|unidad)\b/i.test(p.nombre||'')||['ml','g'].includes(rev70Presentacion(p.nombre)?.tipo)))count=presentation.count;
+  // REV115: si antes se decidió contarlo de otra forma, no se cambia solo: se pregunta.
+  if(r.bultoAnterior&&r.bultoAnterior.packDetectado===r.packDetectado&&r.bultoAnterior.upb!==count)return;
   if(count!==null&&rev84ElegirStock(r,count))r.stockAutomatico=true;
 }
 function rev86PrepararPresentacion(r,p){
@@ -8807,6 +8851,7 @@ function rev84PrepararEvidencia(r,it,recordado,mem,descuentoGlobalTotal){
     cifraDudosa:it.cifraDudosa===true,evidenciaCifras:it.evidenciaCifras&&typeof it.evidenciaCifras==='object'?it.evidenciaCifras:null,cifrasResueltas:{}});
   // La decisión de otro proveedor o de una identidad anterior no se descarta asumiendo unidad suelta.
   if(recordado?.stockSinConfirmar&&!(r.packDetectado>1)&&!(r.porBultoIa>1))r.packAmbiguo=true;
+  if(recordado?.bultoAnterior)r.bultoAnterior=recordado.bultoAnterior;
   // Se conserva la cantidad hasta una decisión vigente o evidencia concordante en REV86.
   if(r.packDetectado>144){r.packDetectado=null;r.packAmbiguo=true;}
   if(!r.packAmbiguo&&!(r.packDetectado>1)&&r.porBultoIa>1){
@@ -8826,7 +8871,7 @@ function rev84PrepararEvidencia(r,it,recordado,mem,descuentoGlobalTotal){
   }
   return r;
 }
-function rev70PrepararFilas(parsed,productos,mem){
+function rev70PrepararFilas(parsed,productos,mem,{nombreAmbiguo=false}={}){
   const indice=rev70Indice(productos);
   const proveedor=String(parsed&&parsed.proveedor||''),proveedorMemoria=rev96ProveedorMemoria(parsed);
   const descuentoGlobalTotal=Math.max(0,numFactura(parsed&&parsed.descuentoGlobal)-((parsed&&parsed.items)||[]).filter(i=>rev77NoEsMercaderia(i.producto)||rev77NoEsMercaderia(i.descripcion)||!(i.cantidad>0)).reduce((s,i)=>s+(i.descuentoGlobalAsignado||0),0));
@@ -8857,11 +8902,15 @@ function rev70PrepararFilas(parsed,productos,mem){
         noMercaderiaMontoIa:noMercaderia?Math.round(Math.max(0,cantidad*numFactura(it.precioUnit))*100):0,
         candidatos:sugerido?sugerido.candidatos.map(c=>({id:c.producto.id,nombre:c.producto.nombre,otroTamano:!!c.incompatible,soloDescripcion:!!c.soloDescripcion})):[]},it,null,mem,descuentoGlobalTotal);
     }
-    let recordado=sinNombre?null:rev70BuscarEnMemoria(mem,{proveedor:proveedorMemoria,texto:original,codigo},productos);
+    let recordado=sinNombre?null:rev70BuscarEnMemoria(mem,{proveedor:proveedorMemoria,texto:original,codigo,nombreAnterior:proveedor,nombreAmbiguo},productos);
+    const porConfirmar=recordado?.confirmar?recordado:null;if(porConfirmar)recordado=null;
     let medidaRecordadaPendiente=false,identidadContradictoria=false;
+    const otraMedida=producto=>{
+      const sourceMeasures=rev73Medidas(original),targetMeasures=rev73Medidas(producto.nombre);
+      return targetMeasures.some(m=>sourceMeasures.some(z=>z.tipo===m.tipo)&&!sourceMeasures.some(z=>rev72MismaMedida(m,z)));
+    };
     if(recordado){
-      const sourceMeasures=rev73Medidas(original),targetMeasures=rev73Medidas(recordado.producto.nombre);
-      identidadContradictoria=targetMeasures.some(m=>sourceMeasures.some(z=>z.tipo===m.tipo)&&!sourceMeasures.some(z=>rev72MismaMedida(m,z)));
+      identidadContradictoria=otraMedida(recordado.producto);
       if(identidadContradictoria)recordado=null;
     }
     if(recordado&&recordado.via!=='codigo'){
@@ -8874,16 +8923,22 @@ function rev70PrepararFilas(parsed,productos,mem){
         if(medidaRecordadaPendiente)recordado=null;
       }
     }
-    const auto=sinNombre?{producto:null,estado:'sin-nombre',candidatos:[]}:recordado?null:rev70Emparejar(original,indice,{proveedor,descripcion});
+    let auto=sinNombre?{producto:null,estado:'sin-nombre',candidatos:[]}:recordado?null:rev70Emparejar(original,indice,{proveedor,descripcion});
+    if(porConfirmar){
+      // Ante una contradicción no decide ni la memoria ni el emparejador: se ofrecen los recordados primero.
+      const vistos=new Set(),candidatos=[...porConfirmar.opciones,auto.producto].filter(Boolean).map(producto=>({producto,incompatible:otraMedida(producto)})).concat(auto.candidatos)
+        .filter(k=>!vistos.has(k.producto.id)&&vistos.add(k.producto.id)).slice(0,5);
+      auto={...auto,producto:null,estado:'dudoso',candidatos};
+    }
     const upbIa=Math.max(1,Math.floor(numFactura(it.unidadesPorBulto))||detectarBulto(original));
     return rev84PrepararEvidencia({original,codigo,descripcion,sinNombre,
-      identidadContradictoria,medidaPendiente:medidaRecordadaPendiente||(!recordado&&(auto.candidatos||[]).some(c=>auto.medidaPendiente?.(c.producto))),
+      identidadContradictoria,memoriaPorConfirmar:porConfirmar?porConfirmar.confirmar:'',medidaPendiente:medidaRecordadaPendiente||(!recordado&&(auto.candidatos||[]).some(c=>auto.medidaPendiente?.(c.producto))),
       cantidad,costoU:numFactura(it.precioUnit),descuento:Math.abs(numFactura(it.descuento)),
       porBulto:recordado&&recordado.upb?recordado.upb:upbIa,porBultoIa:upbIa,via:recordado?recordado.via:'',
       prodId:identidadContradictoria?'':recordado?recordado.producto.id:(auto.producto?auto.producto.id:''),
       origen:identidadContradictoria?'':recordado?'memoria':(auto.producto?'auto':''),
       estado:identidadContradictoria?'dudoso':recordado?'recordado':auto.estado,
-      candidatos:recordado?[]:auto.candidatos.map(c=>({id:c.producto.id,nombre:c.producto.nombre,otroTamano:!!c.incompatible,soloDescripcion:!!c.soloDescripcion}))},it,recordado,mem,descuentoGlobalTotal);
+      candidatos:recordado?[]:auto.candidatos.map(c=>({id:c.producto.id,nombre:c.producto.nombre,otroTamano:!!c.incompatible,soloDescripcion:!!c.soloDescripcion}))},it,recordado||porConfirmar,mem,descuentoGlobalTotal);
   }).map(r=>{r.proveedorClave=rev70ClaveProveedor(proveedorMemoria);rev96RestaurarPeso(r);return r;});
 }
 // refDe(fila) devuelve el identificador estable del producto elegido (o '' para no recordar la fila).
@@ -9186,7 +9241,7 @@ function abrirRevisionFactura(parsed,{conservarFilas=false,memoria=null}={}){
   if(!conservarFilas||!facturaIA)facturaIA={parsed,antes:copiaFactura(),filas:null,aplicado:null};
   // REV70: primero lo que el comercio ya emparejó con este proveedor; después el emparejador nuevo.
   const comercioRev=typeof f3Estado!=='undefined'&&f3Estado?f3Estado.comercioId:'';
-  if(!conservarFilas)revisionFactura=rev70PrepararFilas(parsed,db.productos,memoria||rev70LeerMemoria(comercioRev));
+  if(!conservarFilas)revisionFactura=rev70PrepararFilas(parsed,db.productos,memoria||rev70LeerMemoria(comercioRev),{nombreAmbiguo:proveedorConOtroCuitEnCompras(parsed,db.movs)});
   facturaIA.memoria=memoria||rev70LeerMemoria(comercioRev);
   modal({titulo:'Revisá lo que leímos de la factura', ancho:true,
     cuerpo:`
@@ -9313,7 +9368,7 @@ function rev70EstadoFila(r){
   if(r.noMercaderia&&!r.prodId)return {clase:'',texto:'No es mercadería: no se carga'};
   if(typeof r.cantidad==='number'&&!(r.cantidad>0))return {clase:'',texto:'Cantidad 0: no se carga'};
   if(r.prodId==='__nuevo__')return {clase:'',texto:'Producto nuevo'};
-  if(r.prodId&&r.origen==='memoria')return {clase:'ok',texto:r.via==='otro-proveedor'?'Recordado de otro proveedor':'Recordado'};
+  if(r.prodId&&r.origen==='memoria')return {clase:'ok',texto:r.via==='otro-proveedor'?'Recordado de otro proveedor':r.via==='nombre-anterior'?'Recordado por el nombre del proveedor':'Recordado'};
   if(r.prodId&&r.origen==='auto')return {clase:'ok',texto:'Coincide'};
   if(r.prodId)return {clase:'',texto:'Elegido a mano'};
   if((r.candidatos||[]).length)return {clase:'warn',texto:'Elegí cuál es'};
@@ -17254,7 +17309,13 @@ const revisionFacturaUX=(()=>{
    if(i===source.cells.length-1){const costWarning=cell.querySelector('.rev70-costo');if(costWarning){costWarning.classList.add('reader-cost-warning');editor.append(costWarning);}continue;}
    const title=label==='Cantidad'&&r.modoStock&&r.porBulto>1&&rev96UnidadFila(r)!=='kg'?'Cantidad de cajas':label==='Emparejado con'?'Producto':label==='Precio unit.'?(rev96UnidadFila(r)==='kg'?'Precio por kg':'Precio'):label==='Unid. x bulto'?'Unidades por caja':label;
    if(label==='Emparejado con'&&r.identidadContradictoria&&!r.prodId)field.append(node('small','reader-evidence','El tamaño impreso no coincide con lo recordado. Revisá el producto.'));
-   if(label==='Emparejado con'&&r.medidaPendiente&&!r.prodId)field.append(node('small','reader-evidence','El tamaño no figura en la factura. ¿Qué presentación compraste?'));
+   if(label==='Emparejado con'&&r.memoriaPorConfirmar&&!r.prodId&&r.candidatos.length){
+    const motivo={proveedor:'Este nombre de proveedor ya figuró con otro CUIT.','codigo-texto':'El código y la descripción corresponden a productos distintos.',descripcion:'El código es conocido, pero la descripción cambió.','codigo-distinto':'La descripción es conocida, pero el código cambió.','otro-proveedor':'Otro proveedor usa la misma descripción para otro producto.'}[r.memoriaPorConfirmar]||'';
+    const box=node('div','reader-remembered');box.append(node('small','reader-evidence',motivo+' Confirmá cuál es:'));
+    for(const k of r.candidatos)box.append(button(k.nombre+(k.otroTamano?' (otra presentación)':''),'btn ghost sm',()=>{rev84ElegirProducto(r,k.id);pintarRevision(ov);}));
+    field.append(box);
+   }
+   if(label==='Emparejado con'&&r.medidaPendiente&&!r.memoriaPorConfirmar&&!r.prodId)field.append(node('small','reader-evidence','El tamaño no figura en la factura. ¿Qué presentación compraste?'));
    if(i===0){field.classList.add('reader-original');field.append(node('p','reader-original-caption','Leído: '+r.original));}else field.append(node('span','reader-field-label',title));
    while(cell.firstChild)field.append(cell.firstChild);
    if(title==='Cantidad de cajas'){const unit=field.querySelector(':scope > small:last-child');if(unit)unit.textContent='Se cargan '+number(r.cantidad*r.porBulto)+' unidades';}

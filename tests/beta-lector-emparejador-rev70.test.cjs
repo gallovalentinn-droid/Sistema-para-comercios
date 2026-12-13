@@ -260,7 +260,7 @@ test('REV70 la lectura consulta la memoria al abrir y la guarda después de conf
   const lector = section('async function rev84RevisarRespuesta(ov){', 'let revisionFactura=[];');
   assert.match(lector, /const memoria=await rev70SincronizarMemoria\(f3Estado\.comercioId\);\n\s*abrirRevisionFactura\(data,\{memoria\}\);/);
   const revision = section('function abrirRevisionFactura(', 'function rev70EstadoFila(');
-  assert.match(revision, /revisionFactura=rev70PrepararFilas\(parsed,db\.productos,memoria\|\|rev70LeerMemoria\(comercioRev\)\)/);
+  assert.match(revision, /revisionFactura=rev70PrepararFilas\(parsed,db\.productos,memoria\|\|rev70LeerMemoria\(comercioRev\)[,)]/);
   assert.match(revision, /pid=nuevo\.id; r\.refCreado=nuevo\.id;/);
   assert.doesNotMatch(revision, /rev70GuardarMemoria|rev70RecordarRevision/);
   const ingreso=section('function recordarCompraFactura(', 'function panelIngreso(');

@@ -144,7 +144,7 @@ test('revisar una factura con un producto nuevo no cambia el catálogo hasta con
     db:{productos:[]}, remito:[], productosFacturaPendientes:[],
     remitoHeader:{proveedor:'',nroComprobante:'',total:''},
     coincidenciaProducto:()=>null, numFactura:value=>Number(value)||0, num:Number,
-    f5RolActual:()=>'',
+    f5RolActual:()=>'', proveedorConOtroCuitEnCompras:()=>false,
     detectarBulto:()=>1, $m:value=>String(value),
     modal:options=>{captured=options;},
     pintarRevision:()=>{}, $:selector=>selector==='#okRev'?button:null,
