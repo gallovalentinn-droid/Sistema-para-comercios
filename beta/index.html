@@ -1257,8 +1257,8 @@ body:has(.ov.reader-v2) #mcLectorLaboratorio{display:none!important}
 const MICOMERCIO_BUILD=Object.freeze({
   version:'6.0.0-f6-rc2',
   phase:'F6',
-  packageRevision:113,
-  packageEdition:'2026-12-09-rev113-lector-pantallas-bajas-r1',
+  packageRevision:116,
+  packageEdition:'2026-12-13-rev116-importar-codigos-excel-r1',
   baseBuild:'5.0.0-f5-rc2',
   projectionContract:'f5-projection-v1',
   configContract:'11-canonical+6-legacy-only',
@@ -6745,7 +6745,31 @@ function numImportacion(v){
   const n=Number((neg?'-':'')+t);
   return {blank:false,ok:Number.isFinite(n),value:Number.isFinite(n)?n:null};
 }
-function celdaTexto(f,k){const i=impMapa[k];return i>=0&&i<f.length?String(f[i]??'').trim():'';}
+// Excel guarda muchos códigos como número y los muestra redondeados (7.79E+12) o con miles. Devuelve los dígitos completos.
+// Solo cambia la forma: los ceros iniciales se conservan si el formato de la celda los muestra y nunca se agregan.
+function codigoDeNumero(texto,n){
+  if(!Number.isInteger(n)||n<0) return texto;
+  if(n>=1e15) return n.toExponential().toUpperCase(); // Excel guarda 15 dígitos: este código ya está incompleto.
+  if(/^\d(?:[.,]\d+)?E\+?\d+$/i.test(texto)) return String(n);
+  const digitos=[texto.replace(/[.,]0+$/,''),texto].map(t=>t.replace(/[\s.,'-]/g,'')).find(d=>/^\d+$/.test(d)&&Number(d)===n);
+  return digitos??texto; // fechas y otros formatos quedan como se ven
+}
+// Códigos por columna, para que sirvan con cualquier columna que se elija después. Los demás campos no los usan.
+function codigosDeFila(fila,cruda){
+  const codigos={};
+  cruda.forEach((v,i)=>{if(typeof v==='number'){const t=String(fila[i]??'').trim(),c=codigoDeNumero(t,v);if(c!==t)codigos[i]=c;}});
+  return codigos;
+}
+// Los códigos UPC tienen 12 dígitos y pueden empezar con cero. Si falta, se avisa y no se agrega.
+function faltaCeroInicial(codigo){
+  if(!/^\d{9,11}$/.test(codigo)) return false;
+  return [...codigo.padStart(12,'0')].reduce((s,d,i)=>s+Number(d)*(i%2?1:3),0)%10===0;
+}
+function celdaTexto(f,k){
+  const i=impMapa[k];if(!(i>=0&&i<f.length)) return '';
+  const t=String((k==='ean'?f.codigos?.[i]:null)??f[i]??'').trim();
+  return k==='ean'?t.replace(/^(\d{8,14})[.,]0{1,2}$/,'$1'):t;
+}
 function celdaNumero(f,k){const i=impMapa[k];return i>=0&&i<f.length?numImportacion(f[i]):{blank:true,ok:true,value:null};}
  function parsearCSV(texto){
    let s=String(texto||'').replace(/^\ufeff/,'');
@@ -6803,14 +6827,20 @@ function panelImportar(){
 }
 
 function descargarPlantilla(){
-  const csv='Nombre;Código de barras;Rubro;Proveedor;Precio de costo;Precio de venta;Stock;Stock mínimo;Stock deseado;Unidad;Vencimiento\r\n'
-    +'Coca-Cola 500 ml;07790895000997;Bebidas;Distribuidora Sur;900;1500;12;6;24;unidad;\r\n'
-    +'Queso fresco;07790040991002;Almacén;Mayorista Centro;3800;7000;2,5;1;4;kg;2026-10-05\r\n';
-  const blob=new Blob(['\ufeff'+csv],{type:'text/csv;charset=utf-8'});
-  const a=document.createElement('a');
-  a.href=URL.createObjectURL(blob); a.download='plantilla-productos.csv'; a.click();
-  URL.revokeObjectURL(a.href);
-  aviso('Plantilla descargada','ok');
+  if(typeof XLSX==='undefined'){aviso('No se pudo cargar el componente de Excel. Recargá la página e intentá de nuevo.','bad');return;}
+  try{
+    const ws=XLSX.utils.aoa_to_sheet([
+      ['Nombre','Código de barras','Rubro','Proveedor','Precio de costo','Precio de venta','Stock','Stock mínimo','Stock deseado','Unidad','Vencimiento'],
+      ['Coca-Cola 500 ml','7790895000997','Bebidas','Distribuidora Sur',900,1500,12,6,24,'unidad',''],
+      ['Queso fresco','7790040991002','Almacén','Mayorista Centro',3800,7000,2.5,1,4,'kg','2026-10-05']
+    ]);
+    // Código en formato Texto, también en las filas vacías: Excel no borra los ceros ni redondea lo que se escriba.
+    for(let fila=2;fila<=1000;fila++)ws['B'+fila]={...(ws['B'+fila]||{t:'s',v:''}),z:'@'};
+    ws['!ref']='A1:K1000';ws['!cols']=[{wch:30},{wch:20},{wch:16},{wch:22},{wch:16},{wch:16},{wch:10},{wch:14},{wch:14},{wch:10},{wch:14}];
+    const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,'Productos');
+    XLSX.writeFile(wb,'plantilla-productos.xlsx',{compression:true});
+    aviso('Plantilla descargada','ok');
+  }catch(error){console.error(error);aviso('No se pudo generar la plantilla. Volvé a intentarlo.','bad');}
 }
 
 async function leerPlanilla(file,ov){
@@ -6819,17 +6849,20 @@ async function leerPlanilla(file,ov){
   try{
     if(file.size>MAX_IMPORT_BYTES) throw new Error('El archivo supera 15 MB. Dividilo en más de una planilla.');
     const esTexto=/\.(csv|tsv)$/i.test(file.name||'');
-    let filas;
+    let filas,crudas=null;
     if(esTexto) filas=parsearCSV(await file.text());
     else{
       if(typeof XLSX==='undefined') throw new Error('No se pudo cargar el lector de Excel. Revisá los archivos del sistema.');
       const buf=await file.arrayBuffer();
       const wb=XLSX.read(buf,{type:'array'});
       const hoja=wb.Sheets[wb.SheetNames[0]];
-      filas=XLSX.utils.sheet_to_json(hoja,{header:1,blankrows:false,defval:'',raw:false});
+      const lectura={header:1,blankrows:false,defval:''};
+      filas=XLSX.utils.sheet_to_json(hoja,{...lectura,raw:false});
+      crudas=XLSX.utils.sheet_to_json(hoja,{...lectura,raw:true});
     }
     if(!filas||filas.length<2) throw new Error('La planilla no tiene datos suficientes (hace falta la fila de títulos y al menos un producto).');
     if(filas.length-1>MAX_IMPORT_FILAS) throw new Error(`La planilla tiene más de ${MAX_IMPORT_FILAS.toLocaleString('es-AR')} filas. Dividila en partes.`);
+    if(crudas) filas.forEach((f,i)=>{f.codigos=codigosDeFila(f,crudas[i]);});
     impEncabezados=filas[0].map(h=>String(h||'').trim());
     impFilas=filas.slice(1).filter(f=>f.some(c=>String(c??'').trim()!==''));
     impMapa=detectarMapa(impEncabezados);
@@ -6878,6 +6911,8 @@ function filaAProducto(f,ix){
   }
   const p={_fila:ix+2,nombre,ean:celdaTexto(f,'ean'),rubro:celdaTexto(f,'rubro'),proveedor:celdaTexto(f,'proveedor'),unidad,vence,_unidadBlank:!unidadTexto,_venceBlank:!venceTexto,_errores:[]};
   if(!nombre) p._errores.push('Falta el nombre');
+  // Notación científica en texto: ya no están todos los dígitos y no se pueden adivinar.
+  if(/^\d+(?:[.,]\d+E\+?|E\+)\d+$/i.test(p.ean)){p._codigoPerdido=true;p._errores.push(`La planilla redondeó el código (${p.ean}). Corregilo en el archivo, o subí el Excel original (.xlsx)`);}
   if(unidadTexto&&!unidad)p._errores.push('Unidad: usá unidad o kg');
   if(venceTexto){
     const d=/^(\d{4})-(\d{2})-(\d{2})$/.exec(vence);
@@ -6894,6 +6929,9 @@ function analizarImportacion(){
   const rows=impFilas.map(filaAProducto);
   const seenEan=new Map(), seenNom=new Map();
   rows.forEach(p=>{
+    p._existente=null; p._requiereDecision=false; p._coincidenciasNombre=[];
+    // Sin el código completo no se compara con nada: la fila no se importa y no pide otras decisiones.
+    if(p._codigoPerdido) return;
     const ne=normalizarTexto(p.ean), nn=normalizarTexto(p.nombre);
     if(ne){
       if(seenEan.has(ne)) p._errores.push(`Código repetido en la planilla (fila ${seenEan.get(ne)._fila})`);
@@ -6913,7 +6951,6 @@ function analizarImportacion(){
 
     const porEan=p.ean?db.productos.find(x=>String(x.ean||'').trim()===p.ean):null;
     const porNombre=p.nombre?db.productos.filter(x=>normalizarTexto(x.nombre)===nn):[];
-    p._existente=null; p._requiereDecision=false; p._coincidenciasNombre=[];
 
     if(p.ean){
       if(porEan){
@@ -6961,14 +6998,15 @@ function pintarPreview(ov){
   // La preview sigue compacta, pero NUNCA oculta una fila que requiere intervención.
   // Así una decisión manual en la fila 11, 500 o 50.000 no puede omitirse silenciosamente.
   const primeras=rows.slice(0,10), visibles=new Set(primeras.map(p=>p._fila));
-  const revisarFuera=rows.filter(p=>!visibles.has(p._fila)&&(p._requiereDecision||p._errores.length));
+  const faltaCero=p=>!p._errores.length&&!p._existente&&faltaCeroInicial(p.ean);
+  const revisarFuera=rows.filter(p=>!visibles.has(p._fila)&&(p._requiereDecision||p._errores.length||faltaCero(p)));
   const muestra=[...primeras,...revisarFuera];
   const ocultasSinProblema=Math.max(0,rows.length-muestra.length);
 
   cont.innerHTML=!rows.length?`<div class="empty"><b>No hay filas para importar</b>Revisá la planilla.</div>`:`<table class="mtable"><thead><tr><th>Fila</th><th>Producto</th><th>Código</th><th class="r">Costo</th><th class="r">Venta</th><th class="r">Stock</th><th>Qué pasa</th></tr></thead><tbody>
     ${muestra.map(p=>`<tr>
       <td data-label="Fila" class="num">${p._fila}</td>
-      <td data-label="Producto"><b>${esc(p.nombre||'—')}</b>${p.unidad==='kg'?' <span class="pill info">kg</span>':''}${p.vence?`<br><span class="mt">Vence ${esc(p.vence)}</span>`:''}${p._errores.length?`<br><span style="font-size:12px;color:var(--rojo)">${esc(p._errores.join(' · '))}</span>`:''}</td>
+      <td data-label="Producto"><b>${esc(p.nombre||'—')}</b>${p.unidad==='kg'?' <span class="pill info">kg</span>':''}${p.vence?`<br><span class="mt">Vence ${esc(p.vence)}</span>`:''}${p._errores.length?`<br><span style="font-size:12px;color:var(--rojo)">${esc(p._errores.join(' · '))}</span>`:''}${faltaCero(p)?'<br><span class="mt">Puede faltar un cero adelante del código. Comparalo con el envase.</span>':''}</td>
       <td data-label="Código" class="num" style="font-size:12.5px;color:var(--muted)">${esc(p.ean||'—')}</td>
       <td data-label="Costo" class="r num">${p._costoBlank?'—':$m(p.costo)}</td>
       <td data-label="Venta" class="r num">${p._precioBlank?'—':$m(p.precio)}</td>
