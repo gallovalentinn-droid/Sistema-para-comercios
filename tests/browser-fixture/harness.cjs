@@ -31,4 +31,4 @@ async function open({width=1366,height=800,boot=true,publicUrl=process.env.PUBLI
  if(boot){await page.evaluate(async()=>{window.__f43ok=1;f3Estado.comercioId='00000000-0000-4000-8000-00000000c0de';f3Estado.deviceUuid='00000000-0000-4000-8000-00000000d0de';await mostrarApp();});await page.waitForTimeout(300);}
  return {page,ctx,browser,server,errors,external,close:async()=>{await browser.close();server.close();}};
 }
-module.exports={open,serve};
+module.exports={open,serve,STUB};
