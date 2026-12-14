@@ -1,0 +1,79 @@
+// Importar productos: los códigos guardados como número tienen que llegar enteros. Usa la lectura real y la biblioteca incluida.
+const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+const root=path.resolve(__dirname,'..'),html=fs.readFileSync(path.join(root,'beta/index.html'),'utf8').replace(/\r\n/g,'\n'),XLSX=require(path.join(root,'beta/vendor/xlsx-0.18.5.full.min.js'));
+const tomar=re=>{const m=html.match(re);assert.ok(m,String(re));return m[0];};
+const CODIGO=[/\/\* CATALOG_IMPORT_RULES_START \*\/[\s\S]*?\/\* CATALOG_IMPORT_RULES_END \*\//,/function descargarPlantilla\(\)\{[\s\S]*?\n\}/,/async function leerPlanilla\(file,ov\)\{[\s\S]*?\n\}/,/function filaAProducto\(f,ix\)\{[\s\S]*?\n\}/,/function analizarImportacion\(\)\{[\s\S]*?\n\}/].map(tomar).join('\n');
+const N=7790895000997,S=String(N);
+
+function app(productos=[]){
+  const avisos=[],bajados=[],label={innerHTML:'',style:{}};
+  const c=vm.createContext({normalizarTexto:v=>String(v??'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,''),db:{productos},$:()=>label,document:{body:{contains:()=>false},createElement:()=>({click(){}})},pintarImportacion(){},aviso:t=>avisos.push(t),console:{error(){}},
+    XLSX:{read:XLSX.read,utils:XLSX.utils,writeFile:(wb,nombre)=>bajados.push({wb,nombre})},Blob:class{constructor(p){bajados.push({csv:p.join('')});}},URL:{createObjectURL:()=>'',revokeObjectURL(){}}});
+  vm.runInContext(CODIGO,c);const ver=e=>vm.runInContext(e,c);
+  return {avisos,bajados,ver,plantilla:()=>ver('descargarPlantilla()'),
+    async abrir(nombre,datos){await c.leerPlanilla({name:nombre,size:datos.length,text:async()=>String(datos),arrayBuffer:async()=>datos},{});assert.deepEqual(avisos,[]);return ver('analizarImportacion()');},
+    mapear(k,i){c.__k=k;c.__i=i;ver("for(const x in impMapa)if(impMapa[x]===__i)impMapa[x]=-1;impMapa[__k]=__i");return ver('analizarImportacion()');}};
+}
+// Cada celda es un valor o [valor, formato de Excel].
+function libro(filas,bookType='xlsx'){
+  const ws={};let ancho=0;filas.forEach((f,r)=>f.forEach((x,c)=>{ancho=Math.max(ancho,c);const [v,z]=Array.isArray(x)?x:[x];if(v!=='')ws[XLSX.utils.encode_cell({r,c})]={t:typeof v==='number'?'n':'s',v,...(z?{z}:{})};}));
+  ws['!ref']=XLSX.utils.encode_range({s:{r:0,c:0},e:{r:filas.length-1,c:ancho}});const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,'Hoja1');return XLSX.write(wb,{type:'buffer',bookType});
+}
+const T=['Nombre','Código de barras','Precio de venta'],uno=async(celda,tipo)=>(await app().abrir('a.'+(tipo==='biff8'?'xls':'xlsx'),libro([T,['Cola',celda,1500]],tipo)))[0];
+const control=c=>[...c].reverse().reduce((s,d,i)=>s+Number(d)*(i%2?3:1),0)%10===0;
+
+test('un código numérico conserva todos sus dígitos, con cualquier formato de celda',async()=>{
+  for(const tipo of ['xlsx','biff8'])for(const [celda,esperado] of [[N,S],[[N,'@'],S],[[N,'0'],S],[[N,'0.00'],S],[[N,'#,##0'],S],[[N,'#,##0.00'],S],[[N,'000 0000 000000'],S],[[N,'0.00E+00'],S],[123456789012,'123456789012'],[17790895000994,'17790895000994'],[12345670,'12345670']]){
+    const p=await uno(celda,tipo);assert.equal(p.ean,esperado,tipo+' '+JSON.stringify(celda));assert.deepEqual([...p._errores],[]);assert.equal(p.precio,1500);
+  }
+});
+test('los ceros iniciales se conservan cuando el archivo los tiene y no se inventan cuando no están',async()=>{
+  for(const [celda,esperado] of [['0'+S,'0'+S],[[N,'00000000000000'],'0'+S],[['000123','@'],'000123'],[[123,'000000'],'000123'],[12345678905,'12345678905'],[225,'225'],[0,'0']])assert.equal((await uno(celda)).ean,esperado,JSON.stringify(celda));
+});
+test('códigos internos y otras celdas se leen igual que antes',async()=>{
+  for(const [celda,esperado] of [['ART-15','ART-15'],['12E5','12E5'],['1E10','1E10'],['779 0895',"779 0895"],[12.5,'12.5'],[[45000,'yyyy-mm-dd'],'2023-03-15'],['','']]){const p=await uno(celda);assert.equal(p.ean,esperado);assert.deepEqual([...p._errores],[]);}
+});
+test('un código que ya perdió dígitos no se importa y se explica',async()=>{
+  const perdidos=['7,7909E+12','7.7909E+12','7,79E+12','7E+12','7.79e+12','7,790895000997E+12'];
+  for(const t of perdidos){
+    const filas=[await uno([t,'@']),(await app().abrir('a.csv',`Nombre;Código de barras;Precio de venta\r\nCola;${t};1500\r\n`))[0]];
+    for(const p of filas){assert.equal(p._errores.length,1,t);assert.match(p._errores[0],/redondeó el código.*\.xlsx/);assert.ok(p._errores[0].includes(t));}
+  }
+  for(const celda of [[1234567890123450,'0'],1234567890123456])assert.match((await uno(celda))._errores.join(),/redondeó el código/,'Excel guarda 15 dígitos');
+});
+test('una fila con código perdido no traba las demás ni se confunde con otro producto',async()=>{
+  const a=app([{id:'x',nombre:'Cola',ean:'7.79E+12'},{id:'y',nombre:'Agua',ean:'1'}]);
+  const r=await a.abrir('a.csv','Nombre;Código de barras;Precio de venta\r\nCola;7.79E+12;1500\r\nAgua;7.79E+12;900\r\nPan;123;300\r\n');
+  for(const p of r.slice(0,2)){assert.equal(p._errores.length,1,'sin «repetido» ni decisiones que no se pueden tomar');assert.equal(p._requiereDecision,false);assert.equal(p._existente,null);}
+  assert.equal(r[2]._errores.length,0);
+});
+test('CSV: se quitan solo los decimales en cero de un código largo',async()=>{
+  for(const [t,esperado] of [[S+',00',S],[S+'.0',S],[S,S],['0'+S,'0'+S],['12,00','12,00'],['12345,50','12345,50']])assert.equal((await app().abrir('a.csv',`Nombre;Código de barras;Precio de venta\r\nCola;"${t}";1500\r\n`))[0].ean,esperado,t);
+});
+test('al reasignar la columna del código se recupera la nueva, y la anterior vuelve a leerse como antes',async()=>{
+  const a=app();let [p]=await a.abrir('a.xlsx',libro([['Nombre','Código','Referencia','Precio de venta'],['Cola',4500,N,1500],['',''],['Agua',4501,N+7,900]]));
+  assert.equal(p.ean,'4500');let r=a.mapear('ean',2);assert.deepEqual([...r].map(x=>x.ean),[S,String(N+7)]);
+  [p]=a.mapear('stock',1);assert.deepEqual([p.ean,p.stock],[S,4500]);[p]=a.mapear('ean',1);assert.deepEqual([p.ean,p.stock],['4500',null]);
+  [p]=a.mapear('rubro',2);assert.equal(p.rubro,'7.7909E+12','fuera del código no cambia la lectura');
+});
+test('precios, costos, stock y vencimientos se interpretan igual que antes',async()=>{
+  const titulos=['Nombre','Código de barras','Precio de costo','Precio de venta','Stock','Unidad','Vencimiento'],celdas=['Queso',N,[900.5,'#,##0.00'],[1500,'0.00'],2.5,'kg',[46300,'dd/mm/yyyy']];
+  const [p]=await app().abrir('a.xlsx',libro([titulos,celdas]));assert.deepEqual([p.ean,p.costo,p.precio,p.stock,p.unidad,p.vence],[S,900.5,1500,2.5,'kg','2026-10-05']);assert.deepEqual([...p._errores],[]);
+  const hoja=XLSX.read(libro([titulos,celdas]),{type:'buffer'}).Sheets.Hoja1,texto=XLSX.utils.sheet_to_json(hoja,{header:1,blankrows:false,defval:'',raw:false})[1],a=app();await a.abrir('a.xlsx',libro([titulos,celdas]));
+  assert.deepEqual([...a.ver('impFilas[0]')],texto,'las demás celdas son el mismo texto de siempre');
+});
+test('dos códigos que antes se redondeaban igual ahora son distintos',async()=>{
+  const r=await app().abrir('a.xlsx',libro([T,['Cola chica',7790895000997,1],['Cola grande',7790895001000,2]]));assert.deepEqual([...r].map(p=>[p.ean,p._errores.length]),[['7790895000997',0],['7790895001000',0]]);
+});
+test('la plantilla es un Excel con códigos de 13 dígitos que vuelven a leerse enteros',async()=>{
+  const a=app();a.plantilla();assert.equal(a.bajados.length,1);const {wb,nombre}=a.bajados[0];assert.equal(nombre,'plantilla-productos.xlsx');
+  const datos=XLSX.write(wb,{type:'buffer',bookType:'xlsx'}),r=await app().abrir('p.xlsx',datos);assert.equal(r.length,2);
+  for(const p of r){assert.match(p.ean,/^\d{13}$/);assert.ok(control(p.ean),p.ean);assert.deepEqual([...p._errores],[]);}
+  assert.deepEqual([r[0].costo,r[0].precio,r[0].stock,r[0].stockMin,r[0].stockDeseado,r[0].unidad],[900,1500,12,6,24,'unidad']);assert.deepEqual([r[1].stock,r[1].unidad,r[1].vence],[2.5,'kg','2026-10-05']);
+  const hoja=XLSX.read(datos,{type:'buffer',cellNF:true,sheetStubs:true}).Sheets[wb.SheetNames[0]];for(const celda of ['B2','B3','B4','B200'])assert.equal(hoja[celda]?.z,'@',celda+' es Texto: conserva los ceros que se escriban');
+});
+test('avisa si puede faltar un cero adelante, sin cambiar el código',()=>{
+  const f=app().ver('faltaCeroInicial');
+  for(const c of ['12345678905','1234567895'])assert.equal(f(c),control(c.padStart(12,'0')),c);assert.equal(f('12345678905'),true);
+  for(const c of ['',S,'0'+S,'012345678905','12345670','225','ART12345678','12345678901'])assert.equal(f(c),false,c);
+});

@@ -1,0 +1,44 @@
+'use strict';
+// Importación real en pantalla: elegir el archivo, reasignar la columna, confirmar, buscar el producto y usar la plantilla.
+process.env.PW||='C:/Users/valen/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright';
+process.env.CHROME||='C:/Program Files/Google/Chrome/Application/chrome.exe';
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),XLSX=require('../beta/vendor/xlsx-0.18.5.full.min.js');
+const {openShadow}=require('./browser-fixture/shadow.cjs');
+const libro=filas=>{const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(filas),'Hoja1');return XLSX.write(wb,{type:'buffer',bookType:'xlsx'});};
+async function main(width){
+  const h=await openShadow({width,height:width<500?844:900}),p=h.page;
+  const capture=async n=>{if(process.env.UX_OUTPUT_DIR){fs.mkdirSync(process.env.UX_OUTPUT_DIR,{recursive:true});await p.screenshot({path:path.join(process.env.UX_OUTPUT_DIR,`${width}-${n}.png`)});}};
+  const abrir=async(name,buffer)=>{await p.evaluate(()=>panelImportar());await p.setInputFiles('#impFile',{name,mimeType:'application/octet-stream',buffer:Buffer.from(buffer)});await p.waitForSelector('#impPreview tbody tr');};
+  const filas=()=>p.locator('#impPreview tbody tr').evaluateAll(l=>l.map(r=>[r.querySelector('[data-label="Código"]').innerText.trim(),r.querySelector('[data-label="Producto"]').innerText,r.querySelector('[data-label="Qué pasa"]').innerText.trim()]));
+  const importar=async()=>{await p.click('#okImp');await p.getByRole('button',{name:'Importar',exact:true}).click();await p.waitForFunction(()=>!document.querySelector('#okImp'));};
+  const codigos=()=>p.evaluate(()=>db.productos.map(x=>[x.nombre,x.ean]));
+  const cerrar=()=>p.evaluate(()=>cerrarModal());
+  try{
+    await p.evaluate(async()=>{db.productos=[{id:'viejo',nombre:'Yerba Prueba 1 kg',ean:'7.7909E+12',precio:10,costo:5,stock:3,stockBase:3,unidad:'unidad',rubro:''}];db.movs=[];db.ventas=[];await guardar();vista='productos';render();});
+
+    // La columna «Código» es interna; el código de barras está en «Referencia», guardado como número.
+    await abrir('catalogo.xlsx',libro([['Nombre','Código','Referencia','Precio de venta','Stock'],['Cola Prueba 500 ml',10,7790895000997,1500,12],['Agua Prueba 1 L',11,'07790895001000',900.5,6],['Yerba Prueba 1 kg',12,7790895002000,3000,3],['Té Prueba',13,12345678905,700,1]]));
+    assert.equal((await filas())[0][0],'10');
+    await p.selectOption('#imp_ean',{label:'Referencia'});
+    let f=await filas();assert.deepEqual(f.map(x=>x[0]),['7790895000997','07790895001000','7790895002000','12345678905']);
+    assert.match(f[3][1],/Puede faltar un cero adelante/);assert.doesNotMatch(f[0][1],/cero adelante/);
+    // El producto ya cargado con el código roto no se cambia solo: hay que elegir.
+    assert.equal(await p.locator('#okImp').isDisabled(),true);await capture('1-columna-reasignada');
+    await p.selectOption('[data-imp-resolve="4"]','actualizar:viejo');await importar();
+    assert.deepEqual(await codigos(),[['Yerba Prueba 1 kg','7790895002000'],['Cola Prueba 500 ml','7790895000997'],['Agua Prueba 1 L','07790895001000'],['Té Prueba','12345678905']]);
+    assert.deepEqual(await p.evaluate(()=>db.productos.slice(1,3).map(x=>[x.precio,x.stock])),[[1500,12],[900.5,6]]);
+    await p.fill('#q','7790895000997');await p.waitForFunction(()=>document.querySelectorAll('[data-producto-fila]').length===1);assert.match(await p.locator('[data-producto-fila]').innerText(),/Cola Prueba/);await p.fill('#q','');
+
+    // CSV guardado desde Excel: el código ya perdió dígitos. Se explica y no traba las otras filas.
+    await abrir('catalogo.csv','Nombre;Código de barras;Precio de venta\r\nCola Prueba 500 ml;7,79E+12;2000\r\nPan Prueba;123;300\r\n');
+    f=await filas();assert.match(f[0][1],/La planilla redondeó el código \(7,79E\+12\)/);assert.equal(f[0][2],'No se importa');assert.equal(f[1][2],'Nuevo');
+    const ancho=await p.evaluate(()=>document.documentElement.scrollWidth-innerWidth);assert.ok(ancho<=0,'desborde '+ancho);await p.locator('#impPreview').scrollIntoViewIfNeeded();await capture('2-codigo-redondeado');
+    assert.equal(await p.locator('#okImp').isDisabled(),false);await importar();assert.equal(await p.evaluate(()=>db.productos.find(x=>x.nombre.startsWith('Cola')).precio),1500);assert.equal((await codigos()).length,5);
+
+    // Plantilla: se descarga, se abre de nuevo y sus códigos llegan enteros.
+    await p.evaluate(()=>panelImportar());const [bajada]=await Promise.all([p.waitForEvent('download'),p.click('#impPlantilla')]);assert.equal(bajada.suggestedFilename(),'plantilla-productos.xlsx');
+    const datos=fs.readFileSync(await bajada.path());await cerrar();await abrir('plantilla-productos.xlsx',datos);f=await filas();assert.equal(f.length,2);for(const x of f){assert.match(x[0],/^\d{13}$/);}assert.match(await p.locator('#impCuerpo').innerText(),/2 filas leídas/);await cerrar();
+    assert.deepEqual(h.errors.filter(x=>x.startsWith('pageerror:')),[]);console.log('Importación aprobada a '+width+' px');
+  }catch(e){await capture('fallo').catch(()=>{});throw e;}finally{await h.close();}
+}
+(async()=>{for(const w of [1366,768,390])await main(w);})().catch(e=>{console.error(e.stack||e);process.exitCode=1;});
