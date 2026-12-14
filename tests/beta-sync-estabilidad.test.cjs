@@ -83,7 +83,7 @@ function realOperation(h,send){
  const c=h.c;c.F3_MAX_RETRY_ATTEMPTS=20;c.F3_MAX_GENERIC_ATTEMPTS=3;c.navigator={onLine:true};c.aviso=()=>{};
  c.f3ActualizarOutbox=async()=>{};c.f3AsegurarSesionRemota=async()=>{};c.f3DependenciasDetalle=async()=>({ok:true});c.f3EnviarOperacion=send;
  c.clonarLocal=x=>JSON.parse(JSON.stringify(x));c.f3MarcarCierreConfirmado=()=>{};c.f3ReactivarDependenciasPorMaestro=async()=>{};
- for(const name of ['f3Backoff','f3CodigoError','f3MensajeError','f3EsRed','f3EsLicencia','f3EsCausalReintentable','f3EsDependencia','f3EsExcepcionManual','f3AgotarReintentos','f3ProcesarUna'])vm.runInContext(fn(name),c);
+ for(const name of ['f3Backoff','f3CodigoError','f3MensajeError','f3EsRed','f3EsLicencia','f3EsCausalReintentable','f3EsDependencia','f3EsExcepcionManual','f3AgotarReintentos','f3MarcarRecuperacionMaestro','f3ProcesarUna'])vm.runInContext(fn(name),c);
  return {operationId:'same-id',comercioId:'shop',operationType:'registrar_venta_v4',estado:'pendiente_v4',payload:{amount:10},localSeq:7};
 }
 test('un 503 conserva la operación en reintento y sus IDs tras tres fallos, luego confirma una sola vez',async()=>{
