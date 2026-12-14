@@ -95,7 +95,7 @@ test('números de Excel: no queda ruido de las fórmulas y un negativo contable 
   const p=await leer([-1500,'#,##0;(#,##0)']);assert.equal(p._errores.length,5);assert.match(p._errores[0],/no puede ser negativo/);
 });
 test('una fecha en una columna de números no se importa y se explica',async()=>{
-  for(const z of ['dd/mm/yyyy','d-mmm','m/d/yy'])for(const tipo of ['xlsx','biff8']){const p=await leer([46145,z],tipo);assert.equal(p._errores.length,5);for(const e of p._errores)assert.match(e,/tiene una fecha/);}
+  for(const z of ['dd/mm/yyyy','d-mmm','m/d/yy'])for(const tipo of ['xlsx','biff8']){const p=await leer([46145,z],tipo);assert.equal(p._errores.length,5);for(const e of p._errores)assert.match(e,/celda [C-G]2\): la celda tiene una fecha/);}
 });
 test('texto y CSV se interpretan igual que antes',async()=>{
   const casos=[['1.500',1500],['1500',1500],['1.500,50',1500.5],['$ 1.500',1500],['1,25',1.25],['0,250',0.25],['1.250',1250],['900.5',900.5]];
@@ -112,4 +112,36 @@ test('al reasignar columnas, cada campo usa el número de la columna elegida',as
   const a=app();let [p]=await a.abrir('a.xlsx',libro([['Nombre','Código de barras','Precio de venta','Lista 2','Depósito'],['Queso',N,[1500,'#,##0'],[1800,'#,##0'],[1.25,'0.000']]]));
   assert.equal(p.precio,1500);[p]=a.mapear('precio',3);assert.equal(p.precio,1800);[p]=a.mapear('costo',2);assert.deepEqual([p.precio,p.costo],[1800,1500]);
   for(const k of ['stock','stockMin','stockDeseado']){[p]=a.mapear(k,4);assert.equal(p[k],1.25,k);}assert.equal(p.ean,S);
+});
+
+// REV116 r3: errores de Excel y porcentajes en columnas de números.
+const ERRORES={0x00:'#NULL!',0x07:'#DIV/0!',0x0F:'#VALUE!',0x17:'#REF!',0x1D:'#NAME?',0x24:'#NUM!',0x2A:'#N/A'};
+const conCeldas=(filas,cambios,bookType='xlsx',origen='A1')=>{const ws=XLSX.utils.aoa_to_sheet(filas,{origin:origen});Object.assign(ws,cambios);const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,'Hoja1');return XLSX.write(wb,{type:'buffer',bookType});};
+test('cada error de Excel frena su fila, dice la celda y deja pasar las demás',async()=>{
+  for(const tipo of ['xlsx','biff8'])for(const [v,nombre] of Object.entries(ERRORES)){
+    const r=await app().abrir('a.'+(tipo==='biff8'?'xls':'xlsx'),conCeldas([TN,['Queso','1',100,1500,2,1,3],['Pan','2',100,1500,2,1,3],['Vacio','3','',1500,0,'','']],{E2:{t:'e',v:Number(v)}},tipo));
+    assert.deepEqual([...r[0]._errores],[`Stock (celda E2): la celda tiene un error de Excel (${nombre}). Corregí la fórmula o escribí el número`]);assert.equal(r[0].stock,null);assert.equal(r[0]._stockBlank,false);
+    assert.deepEqual([...r].slice(1).map(p=>p._errores.length),[0,0]);assert.deepEqual([r[2].costo,r[2]._costoBlank,r[2].stock,r[2]._stockBlank],[null,true,0,false]);
+  }
+});
+test('un porcentaje se frena con cualquier formato y también escrito como texto o en CSV',async()=>{
+  for(const z of ['0%','0.00%','0.0\\ %','#,##0"%"'])for(const v of [0.25,0,1500])assert.match((await leer([v,z]))._errores.join(),/Precio de costo \(celda C2\): la celda tiene un porcentaje.*Escribí el importe.*Stock \(celda E2\).*Escribí la cantidad/);
+  for(const t of ['25%','25 %','% 25']){assert.equal((await leer([t,'@']))._errores.length,5);assert.match((await app().abrir('a.csv',`Nombre;Precio de venta\r\nQueso;${t}\r\n`))[0]._errores[0],/^Precio de venta \(celda B2\): la celda tiene un porcentaje/);}
+});
+test('un error de Excel escrito en un CSV no se importa como cero',async()=>{
+  for(const t of ['#¡DIV/0!','#DIV/0!','#N/A','#N/D','#¡VALOR!','#¡REF!','#REF!'])assert.match((await app().abrir('a.csv',`Nombre;Precio de venta\r\nQueso;${t}\r\n`))[0]._errores.join(),/error de Excel/,t);
+  for(const [t,v] of [['$ 1.500',1500],['# 12',12],['0',0]])assert.equal((await app().abrir('a.csv',`Nombre;Precio de venta\r\nQueso;${t}\r\n`))[0].precio,v,t);
+});
+test('la fila y la celda indicadas son las de la planilla, aunque haya filas vacías o no empiece en A1',async()=>{
+  const filas=[['Nombre','Precio de venta'],['Queso',1500],[],['Pan',1],[],[],['Té',900]],e={t:'e',v:0x17};
+  let r=await app().abrir('a.xlsx',conCeldas(filas,{B4:e}));assert.deepEqual([...r].map(p=>p._fila),[2,4,7]);assert.match(r[1]._errores[0],/celda B4/);assert.equal(r[2].precio,900);
+  r=await app().abrir('a.xlsx',conCeldas(filas,{D6:e},'xlsx','C3'));assert.deepEqual([...r].map(p=>p._fila),[4,6,9]);assert.match(r[1]._errores[0],/celda D6/);assert.deepEqual([r[0].precio,r[2].precio],[1500,900]);
+  r=await app().abrir('a.csv','Nombre;Precio de venta\r\nQueso;1500\r\n\r\nPan;x\r\n');assert.deepEqual([...r].map(p=>p._fila),[2,4]);assert.match(r[1]._errores[0],/celda B4\): número inválido/);
+  // Una fila que solo tiene errores no corre las siguientes.
+  r=await app().abrir('a.xlsx',conCeldas([['Nombre','Precio de venta'],[],['Pan',700]],{B2:e}));assert.equal(r.length,1);assert.deepEqual([r[0]._fila,r[0].nombre,r[0].precio],[3,'Pan',700]);
+});
+test('una fila con un número inválido no pide decisiones ni traba la importación',async()=>{
+  const a=app([{id:'q',nombre:'Queso',ean:'99'}]),r=await a.abrir('a.xlsx',conCeldas([TN,['Queso','1',100,1500,2,1,3],['Pan','2',100,1500,2,1,3]],{E2:{t:'e',v:0x2A}}));
+  assert.equal(r[0]._requiereDecision,false);assert.equal(r[0]._errores.length,1);assert.equal(r[1]._errores.length,0);
+  const b=app([{id:'q',nombre:'Queso',ean:'99'}]),s=await b.abrir('a.xlsx',conCeldas([TN,['Queso','1',100,1500,2,1,3]],{}));assert.equal(s[0]._requiereDecision,true,'una fila sana sí la pide');
 });
