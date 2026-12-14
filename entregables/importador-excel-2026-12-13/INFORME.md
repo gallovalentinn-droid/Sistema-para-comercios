@@ -1,4 +1,4 @@
-# REV116: códigos de barras al importar Excel
+# REV116 r2: códigos, precios y stock al importar Excel
 
 Candidato para revisión independiente. **No se publicó nada, no hay migraciones y no se tocó producción.**
 
@@ -27,41 +27,53 @@ Excel suele guardar los códigos de barras como número. El importador leía el 
 - **Filas con código perdido:** no piden otras decisiones ni traban las demás.
 - **Códigos internos:** `ART-15`, `12E5` o `1E10` se leen igual.
 - **Plantilla:** ahora es un Excel, con códigos de 13 dígitos y la columna en formato Texto hasta la fila 1.000. Antes era un CSV que, al abrirlo y guardarlo con Excel, perdía los códigos.
-- **Sin cambios:** la lectura de precios, costos, stock, vencimientos y demás columnas.
+- **Sin cambios:** vencimientos, nombres, rubros y proveedores.
+
+## r2: precios, costos y cantidades
+
+El importador leía los números con el formato de la celda. Excel entrega 1500 con miles como `1,500` y la app lo tomaba como 1,5. El valor equivocado llegaba al producto guardado. Reproducido en pantalla con la prueba de Codex.
+
+| Celda numérica | Antes | Ahora |
+|---|---|---|
+| 1500 con miles o con `$` | 1,5 | 1500 |
+| 1250000 con miles | Número inválido | 1250000 |
+| 1,25 con tres decimales | 1250 | 1,25 |
+| 0 que el formato muestra como guion | Número inválido | 0 |
+| −1500 con formato contable `(1,500)` | 1,5 | No se importa: negativo |
+| Fecha en una columna de números | Un número cualquiera | No se importa y se explica |
+
+- Vale para costo, precio, stock, stock mínimo y stock deseado, en XLS y XLSX, con cualquier columna que se elija.
+- Una celda vacía no pisa datos. Un cero escrito sí se importa.
+- El CSV y las celdas de texto se interpretan igual que antes.
+- **Texto o HTML con extensión `.xls`:** vale lo que está escrito. En el HTML, `1.500` se importaba como 1,5 y el código de barras se redondeaba. El texto se leía bien y se sigue leyendo bien.
+- **Vista previa:** muestra el valor exacto que se guarda, con coma decimal. Una celda inválida aparece como `—`.
+
+**A tener en cuenta**
+
+- Se guarda el valor original de la celda, no el que muestra. Si una fórmula da 1234,5678 y Excel muestra 1.234,57, se guarda 1234,5678 y la vista previa lo muestra completo.
+- Con formato de porcentaje, 50 % se importa como 0,5. Antes era 50.
+- Una celda con error de Excel (`#N/A`, `#DIV/0!`) se sigue leyendo como vacía, igual que antes. En un producto nuevo, un costo con error queda en 0.
 
 ## Verificado localmente
 
-- Pruebas nuevas: 11 en `tests/importar-codigos-excel.test.cjs`. Antes fallaban 9.
-- Pantalla: `tests/browser-importar-codigos-excel.cjs` a 1366, 768 y 390 px. Elige el archivo, reasigna la columna, confirma, busca el producto y vuelve a abrir la plantilla descargada. Falla con el código publicado y pasa con este.
+- `tests/importar-codigos-excel.test.cjs`: 17 pruebas, 6 nuevas en r2. Las 6 fallaban antes. En la de texto y CSV, lo que fallaba era el HTML con extensión `.xls`.
+- `tests/browser-importar-numeros.cjs`: la prueba de Codex, sin cambios de contenido. Fallaba en 1366, 768 y 390 px; ahora pasa en los tres.
+- `tests/browser-importar-codigos-excel.cjs`: suma XLS y XLSX, columna reasignada, producto existente, celda vacía, cero y fecha. Compara la vista previa con lo guardado. Aprobado en los tres tamaños.
 - Recorridos existentes de productos y presentaciones: aprobados.
-- Suite completa: 929 pruebas, 923 pasan, 0 fallan, 6 omitidas por Docker.
+- Suite completa: 935 pruebas, 929 pasan, 0 fallan, 6 omitidas por Docker.
 
 ```powershell
 node --test tests/importar-codigos-excel.test.cjs
+node tests/browser-importar-numeros.cjs
 node tests/browser-importar-codigos-excel.cjs
 ```
 
 **No probado:** archivos de comercios reales, Excel de escritorio, lector físico ni la beta pública.
-
-## Hallazgo grave sin corregir: precios y stock
-
-La misma lectura afecta a los números. Como se pidió mantener la interpretación de precios, **no lo cambié**. Medido con la biblioteca incluida y la función real `numImportacion`:
-
-| Celda de Excel | Formato | Se importa como |
-|---|---|---|
-| 1500 | Miles sin decimales (`1.500` en pantalla) | **1,5** |
-| 1500 | `$` con miles, sin decimales | **1,5** |
-| 1250000 | Miles sin decimales | Número inválido |
-| 1,25 | Tres decimales (kilos) | **1250** |
-| 0,25 | Tres decimales (kilos) | **250** |
-| 1500 | General, o con dos decimales | 1500 |
-
-La corrección sería leer el número guardado en la celda para costo, precio y stock, y dejar igual los textos y el CSV.
-
 ## Para la integración
 
 - **REV115:** una fusión de prueba solo choca en la identidad de build, el manifiesto y sus pruebas. El código del importador y el del lector se unen solos. REV114 no se comprobó. El número 116 se puede cambiar según el orden de publicación.
 - **Productos ya cargados con `7.7909E+12`:** esta corrección no los modifica. Al volver a importar el Excel, la pantalla pide elegir a qué producto corresponde cada uno. Falta medir cuántos hay.
+- **Precios y stock ya importados mal:** esta corrección no los modifica. Falta medir cuántos hay. Al volver a importar el mismo Excel se corrigen el precio y el costo, pero el stock se reemplaza por el de la planilla.
 - **`0779…` y `779…`:** la importación los sigue comparando como textos distintos. Corresponde a la clave normalizada que diseña Codex.
 
 ## Reversión
