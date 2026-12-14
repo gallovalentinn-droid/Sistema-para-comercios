@@ -1,4 +1,4 @@
-# REV116 r3: códigos, precios y stock al importar Excel
+# REV116 r4: códigos, precios y stock al importar Excel
 
 Candidato para revisión independiente. **No se publicó nada, no hay migraciones y no se tocó producción.**
 
@@ -68,16 +68,42 @@ El importador leía los números con el formato de la celda. Excel entrega 1500 
 - **Cero, vacío y error** siguen siendo tres casos distintos: se importa, no pisa datos y no se importa.
 - **Fuera de alcance:** un error de Excel en la columna del código o del nombre se sigue leyendo como vacío.
 
+## r4: aviso de costo desproporcionado
+
+Si el costo que va a quedar guardado es 100 veces el precio de venta o más, la importación avisa. **No frena la fila ni cambia importes.**
+
+- **Dónde avisa:** en un resumen arriba de la vista previa, en cada fila y antes de confirmar. Muestra costo, precio y cuántas veces lo supera.
+- **Filas después de la décima:** siempre aparecen. «Ver solo esas filas» deja a la vista las que tienen aviso y las que esperan una decisión.
+- **Al confirmar:** «Revisar» vuelve a la misma planilla, con las columnas y decisiones elegidas. «Continuar igualmente» importa los valores como están.
+- **Qué compara:** los valores finales. Si la celda está vacía usa lo que el producto ya tiene, y lo aclara. Si dos filas actualizan el mismo producto, vale el resultado de la última.
+- **Formatos:** XLSX, XLS, CSV, TSV y texto o HTML con extensión `.xls`.
+- **No avisa** con precio cero, sin costo o en filas que no se importan. En una fila que pide una decisión, avisa después de elegir.
+- **Se recalcula** al cambiar columnas o decisiones.
+
+| Costo y precio | Veces | Aviso |
+|---|---:|---|
+| $9.999 y $100 | 99,99 | No |
+| $10.000 y $100 | 100 | Sí |
+| $10.100 y $100 | 101 | Sí |
+| $110 y $1,10 | 100 | Sí. La división directa da 99,99999999999999 |
+
+**Límites**
+
+- Un error menor, como el costo de una caja cargado como unitario, no llega a 100 veces y no se avisa.
+- El aviso está solo en la importación. Editar un producto o cargar una compra no avisan.
+
 ## Verificado localmente
 
-- `tests/importar-codigos-excel.test.cjs`: 22 pruebas: 11 de r1, 6 de r2 y 5 de r3. Las de r2 y r3 fallaban antes de cada corrección.
+- `tests/importar-codigos-excel.test.cjs`: 28 pruebas: 11 de r1, 6 de r2, 5 de r3 y 6 de r4. Las de r2 y r3 fallaban antes de cada corrección. De las de r4 fallaban 5; la otra controla los casos que no deben avisar.
 - `tests/importar-celdas-excel.test.cjs`: las 30 pruebas de Codex, sin cambios de contenido. Fallaban 18; ahora pasan las 30.
 - 600 planillas armadas al azar, con filas vacías y errores: las 2.745 filas coinciden con su número, nombre y precio. No quedó como prueba del repositorio.
+- 3.000 actualizaciones al azar, con celdas vacías y decimales: el aviso coincide siempre con el cálculo directo. No quedó como prueba del repositorio.
+- Marcar los avisos de 50.000 filas suma menos de un segundo.
 - 50.000 filas en XLSX: 4,2 s de lectura y análisis en esta computadora.
 - `tests/browser-importar-numeros.cjs`: la prueba de Codex, sin cambios de contenido. Fallaba en 1366, 768 y 390 px; ahora pasa en los tres.
-- `tests/browser-importar-codigos-excel.cjs`: suma XLS y XLSX, columna reasignada, producto existente, celda vacía, cero, fecha, error y porcentaje. Compara la vista previa con lo guardado. Aprobado en los tres tamaños.
+- `tests/browser-importar-codigos-excel.cjs`: suma XLS y XLSX, columna reasignada, producto existente, celda vacía, cero, fecha, error, porcentaje y aviso de costo, con revisar y continuar. Compara la vista previa con lo guardado. Aprobado en los tres tamaños.
 - Recorridos existentes de productos y presentaciones: aprobados.
-- Suite completa: 970 pruebas, 964 pasan, 0 fallan, 6 omitidas por Docker.
+- Suite completa: 976 pruebas, 970 pasan, 0 fallan, 6 omitidas por Docker. No incluye pruebas que Codex tenga fuera del repositorio.
 
 ```powershell
 node --test tests/importar-codigos-excel.test.cjs tests/importar-celdas-excel.test.cjs
