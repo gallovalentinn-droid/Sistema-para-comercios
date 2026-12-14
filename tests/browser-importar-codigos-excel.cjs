@@ -60,6 +60,25 @@ async function main(width){
     assert.deepEqual(await p.evaluate(()=>db.productos.slice(-1).map(x=>[x.nombre,x.precio,x.costo,x.stock])),[['Dulce Prueba',990,610,4]]);assert.equal(await p.evaluate(()=>JSON.stringify([db.productos.slice(0,-1),db.movs.length-1])),antes,'las filas frenadas no cambian nada');
     // Texto con extensión .xls: vale lo escrito, 1.500 son mil quinientos.
     await abrir('sistema.xls',Buffer.from('Nombre\tPrecio de venta\tStock\r\nPan Prueba\t1.500\t1,25\r\n'));assert.deepEqual((await importes())[0],['—','$1.500,00','1,25']);await cerrar();
+    // Costo desproporcionado: avisa aunque la fila esté fuera de las primeras diez, se puede revisar sin perder la planilla y no cambia importes.
+    await p.evaluate(async()=>{db.productos=[{id:'q',nombre:'Queso Prueba',ean:'500',precio:1500,costo:912375,stock:9,stockBase:9,unidad:'kg',rubro:''}];db.movs=[];await guardar();render();});
+    const sanas=Array.from({length:12},(_,i)=>`Galletita ${i+1};${100+i};700;1200;650;1`),csv=['Nombre;Código de barras;Precio de costo;Precio de venta;Lista vieja;Stock',...sanas,'Dulce Prueba;300;912.375;1.500;900;4','Queso Prueba;500;;;;5','Regalo Prueba;301;900;0;;1'].join('\r\n');
+    const pills=()=>p.locator('#impPreview .pill.warn').count(),numeros=()=>p.locator('#impPreview [data-label="Fila"]').allInnerTexts(),sinDesborde=async()=>assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth-innerWidth)<=0);
+    await abrir('costos.csv',csv);assert.equal(await pills(),2);assert.equal((await numeros()).length,12,'las diez primeras y las dos con aviso');
+    assert.match(await p.locator('.imp-costos').innerText(),/Revisá el costo de 2 productos/);assert.match(await p.locator('#impResumen').innerText(),/2 con costo para revisar/);
+    const textos=await p.locator('.imp-costo').allInnerTexts();assert.match(textos[0],/\$912\.375,00 es unas 608 veces el precio de venta \(\$1\.500,00\)/);assert.match(textos[1],/Esta fila no cambia ninguno de los dos/);await sinDesborde();
+    await p.selectOption('#imp_costo',{label:'Lista vieja'});assert.equal(await pills(),1,'se recalcula');await p.selectOption('#imp_costo',{label:'Precio de costo'});assert.equal(await pills(),2);
+    await p.click('#impVerCostos');assert.deepEqual(await numeros(),['14','15']);assert.equal(await p.evaluate(()=>document.activeElement.id),'impVerCostos');await p.locator('#impPreview').scrollIntoViewIfNeeded();await capture('5-costos');
+    await p.click('#impVerCostos');assert.equal((await numeros()).length,12);
+    await p.click('#okImp');assert.match(await p.locator('#ov .mod-b').innerText(),/Dulce Prueba: costo \$912\.375,00, precio \$1\.500,00 \(unas 608 veces\)/);assert.equal(await p.locator('#okC').innerText(),'Continuar igualmente');await sinDesborde();await capture('6-costos-confirmar');
+    await p.getByRole('button',{name:'Revisar',exact:true}).click();assert.deepEqual(await numeros(),['14','15'],'vuelve a la misma planilla');assert.equal(await p.locator('.ov').count(),1);assert.equal(await p.evaluate(()=>db.productos.length),1);await capture('7-costos-revisar');
+    await p.click('#okImp');await p.getByRole('button',{name:'Continuar igualmente',exact:true}).click();await p.waitForFunction(()=>!document.querySelector('#okImp')&&db.productos.length===15);
+    assert.deepEqual(await p.evaluate(()=>['500','300','301','100'].map(e=>{const x=db.productos.find(y=>y.ean===e);return [x.costo,x.precio,x.stock];})),[[912375,1500,5],[912375,1500,4],[900,0,1],[700,1200,1]]);
+    // Con el filtro puesto, una fila que espera una decisión sigue a la vista.
+    await abrir('decision.csv',['Nombre;Código de barras;Precio de costo;Precio de venta','Dulce Prueba;399;912.375;1.500','Flan Prueba;398;912.375;1.500'].join('\r\n'));assert.equal(await pills(),1);await p.selectOption('[data-imp-resolve="2"]','nuevo');assert.equal(await pills(),2);
+    await p.click('#impVerCostos');await p.selectOption('[data-imp-resolve="2"]','');assert.deepEqual(await numeros(),['2','3']);assert.equal(await pills(),1);assert.equal(await p.locator('#okImp').isDisabled(),true);await cerrar();
+    // Sin costos para revisar no aparece nada nuevo y se puede cancelar como siempre.
+    await abrir('sanos.csv',['Nombre;Código de barras;Precio de costo;Precio de venta','Té Prueba;302;99,99;1','Café Prueba;303;0;10'].join('\r\n'));assert.equal(await pills(),0);assert.equal(await p.locator('.imp-costos').count(),0);await p.click('#okImp');assert.equal(await p.locator('#okC').innerText(),'Importar');await p.getByRole('button',{name:'Cancelar',exact:true}).click();assert.equal(await p.locator('.ov').count(),0);
     assert.deepEqual(h.errors.filter(x=>x.startsWith('pageerror:')),[]);console.log('Importación aprobada a '+width+' px');
   }catch(e){await capture('fallo').catch(()=>{});throw e;}finally{await h.close();}
 }

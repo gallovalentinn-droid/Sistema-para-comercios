@@ -2,7 +2,7 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const root=path.resolve(__dirname,'..'),html=fs.readFileSync(path.join(root,'beta/index.html'),'utf8').replace(/\r\n/g,'\n'),XLSX=require(path.join(root,'beta/vendor/xlsx-0.18.5.full.min.js'));
 const tomar=re=>{const m=html.match(re);assert.ok(m,String(re));return m[0];};
-const CODIGO=[/\/\* CATALOG_IMPORT_RULES_START \*\/[\s\S]*?\/\* CATALOG_IMPORT_RULES_END \*\//,/function descargarPlantilla\(\)\{[\s\S]*?\n\}/,/async function leerPlanilla\(file,ov\)\{[\s\S]*?\n\}/,/function filaAProducto\(f,ix\)\{[\s\S]*?\n\}/,/function analizarImportacion\(\)\{[\s\S]*?\n\}/].map(tomar).join('\n');
+const CODIGO=[/\/\* CATALOG_IMPORT_RULES_START \*\/[\s\S]*?\/\* CATALOG_IMPORT_RULES_END \*\//,/function descargarPlantilla\(\)\{[\s\S]*?\n\}/,/async function leerPlanilla\(file,ov\)\{[\s\S]*?\n\}/,/function filaAProducto\(f,ix\)\{[\s\S]*?\n\}/,/const VECES_COSTO_AVISO=[\s\S]*?\nfunction analizarImportacion\(\)\{[\s\S]*?\n\}/].map(tomar).join('\n');
 const N=7790895000997,S=String(N);
 
 function app(productos=[]){

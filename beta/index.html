@@ -691,6 +691,7 @@ table td.r .inp{text-align:right;font-variant-numeric:tabular-nums;font-feature-
 .leyenda-item .punto{width:10px;height:10px;border-radius:99px;flex:none}
 .leyenda-item b{margin-left:auto;font-weight:600}
 .leyenda-item .pct{color:var(--muted);font-size:13px;min-width:38px;text-align:right;font-family:var(--mono)}
+.imp-costos{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;background:var(--ambar-l);color:var(--txt);border-left:4px solid var(--ambar);padding:12px 14px;font-size:14px;line-height:1.5}.imp-costos>div{flex:1 1 260px}.imp-costo{display:block;margin-top:4px;padding:5px 8px;border-radius:7px;background:var(--ambar-l);color:var(--txt);font-size:12.5px;line-height:1.45}@media(max-width:760px){#impPreview td.imp-prod{flex-wrap:wrap}#impPreview td.imp-prod>b{flex:1}#impPreview td.imp-prod .imp-costo{flex:1 1 100%;text-align:left}}
 .nota-dash{background:var(--primary-l);color:var(--tema-texto,var(--ink-2));padding:13px 15px;border-radius:10px;font-size:14px;line-height:1.6}
 .kpi small.formula,.formula{display:block;color:var(--muted);font-size:12.5px;line-height:1.6;margin-top:5px}
 .formula .num{color:var(--txt);font-weight:600}
@@ -1258,7 +1259,7 @@ const MICOMERCIO_BUILD=Object.freeze({
   version:'6.0.0-f6-rc2',
   phase:'F6',
   packageRevision:116,
-  packageEdition:'2026-12-14-rev116-importar-excel-r3',
+  packageEdition:'2026-12-14-rev116-importar-excel-r4',
   baseBuild:'5.0.0-f5-rc2',
   projectionContract:'f5-projection-v1',
   configContract:'11-canonical+6-legacy-only',
@@ -4271,10 +4272,13 @@ const cerrarModal=()=>{ const o=$('#ov'); o&&o.remove();if(typeof f62PintarActua
 function cerrarModalUsuario(){const o=$('#ov');if(o?.mpCerrar)o.mpCerrar();else if(!o?.productoGuardando)cerrarModal();}
 document.addEventListener('keydown',e=>{ if(e.key==='Escape') cerrarModalUsuario(); });
 
-function confirmar(titulo,texto,alAceptar,textoBoton='Confirmar',clase='rojo'){
+function confirmar(titulo,texto,alAceptar,textoBoton='Confirmar',clase='rojo',volver=null){
   modal({titulo,cuerpo:`<p style="margin:0;line-height:1.6">${texto}</p>`,
-    pie:`<button class="btn ghost" data-cerrar>Cancelar</button><button class="btn ${clase}" id="okC">${textoBoton}</button>`,
-    alAbrir:ov=>$('#okC',ov).onclick=()=>{cerrarModal();alAceptar();}});
+    pie:`${volver?`<button class="btn ghost" id="volverC">${volver.texto}</button>`:'<button class="btn ghost" data-cerrar>Cancelar</button>'}<button class="btn ${clase}" id="okC">${textoBoton}</button>`,
+    alAbrir:ov=>{
+      $('#okC',ov).onclick=()=>{cerrarModal();alAceptar();};
+      if(volver) $('#volverC',ov).onclick=()=>{cerrarModal();volver.hacer();};
+    }});
 }
 
 /* ═══════════════════════════════════════════════════════
@@ -6698,7 +6702,7 @@ function deshacerUltimoCambioPrecios(){
   {k:'vence',txt:'Vencimiento',alias:['vencimiento','vence','fecha de vencimiento']}
 ];
 const MAX_IMPORT_BYTES=15*1024*1024, MAX_IMPORT_FILAS=50000;
-let impFilas=[], impMapa={}, impEncabezados=[], impResoluciones={};
+let impFilas=[], impMapa={}, impEncabezados=[], impResoluciones={}, impSoloCostos=false;
 const normCab=v=>normalizarTexto(v).replace(/[^a-z0-9]+/g,' ').trim();
 function scoreColumna(encabezado,campo){
   const h=normCab(encabezado); if(!h) return 0;
@@ -6816,6 +6820,9 @@ function celdaNumero(f,k){
   const t=String(f[i]??'').trim(), motivo=n||(/^#[^\d\s#]/.test(t)?{error:t}:t.includes('%')?{porcentaje:t}:null);
   return motivo?{blank:false,ok:false,value:null,...motivo}:numImportacion(f[i]);
 }
+// El importe se muestra como se guarda, sin redondearlo.
+const dineroImportacion=n=>'$'+new Intl.NumberFormat('es-AR',{minimumFractionDigits:2,maximumFractionDigits:15}).format(n);
+const textoVeces=a=>`unas ${new Intl.NumberFormat('es-AR').format(Math.floor(a.veces))} veces`;
  function parsearCSV(texto){
    let s=String(texto||'').replace(/^\ufeff/,'');
    let separadorExplicito='';
@@ -6853,7 +6860,7 @@ function celdaNumero(f,k){
  /* CATALOG_IMPORT_RULES_END */
 
 function panelImportar(){
-  impFilas=[]; impMapa={}; impEncabezados=[]; impResoluciones={};
+  impFilas=[]; impMapa={}; impEncabezados=[]; impResoluciones={}; impSoloCostos=false;
   modal({titulo:'Importar productos desde Excel o CSV', ancho:true,
     cuerpo:`
       <p style="margin:0 0 14px;color:var(--muted);line-height:1.6">Subí una planilla con tus productos. La primera fila tiene que tener los títulos de cada columna (Nombre, Precio, Stock, etc.). Después vas a poder revisar todo antes de confirmar.</p>
@@ -6907,7 +6914,7 @@ async function leerPlanilla(file,ov){
     if(filas.length-1>MAX_IMPORT_FILAS) throw new Error(`La planilla tiene más de ${MAX_IMPORT_FILAS.toLocaleString('es-AR')} filas. Dividila en partes.`);
     impEncabezados=filas[0].map(h=>String(h||'').trim());
     impFilas=filas.slice(1).filter(f=>f.some(c=>String(c??'').trim()!==''));
-    impMapa=detectarMapa(impEncabezados);
+    impMapa=detectarMapa(impEncabezados);impSoloCostos=false;
     pintarImportacion(ov);
   }catch(e){
     console.error(e); aviso(e.message||'No pude leer ese archivo','bad');
@@ -6933,7 +6940,7 @@ function pintarImportacion(ov){
     </div>
     <div class="card"><div class="card-h"><h2>Vista previa</h2></div><div id="impPreview"></div></div>`;
   $$('[data-imp]',c).forEach(sel=>sel.onchange=()=>{
-    impResoluciones={};
+    impResoluciones={};impSoloCostos=false;
     impMapa[sel.dataset.imp]=parseInt(sel.value,10);
     // Una columna no puede representar dos campos al mismo tiempo.
     if(impMapa[sel.dataset.imp]>=0) $$('[data-imp]',c).filter(x=>x!==sel&&parseInt(x.value,10)===impMapa[sel.dataset.imp]).forEach(x=>{x.value='-1';impMapa[x.dataset.imp]=-1;});
@@ -6971,6 +6978,25 @@ function filaAProducto(f,ix){
       :!r.ok?'número inválido':'no puede ser negativo'}`);
   });
   return p;
+}
+// Un costo 100 veces mayor que el precio casi siempre es un decimal o una unidad mal leídos. Se avisa y no se corrige.
+const VECES_COSTO_AVISO=100;
+function vecesCosto(costo,precio){
+  const c=Number(costo),p=Number(precio);
+  return c>0&&p>0?Number((c/p).toPrecision(12)):0; // 110/1.1 da 99.99999999999999
+}
+// Compara lo que va a quedar guardado: lo que trae la planilla o, si la celda está vacía, lo que el producto ya tiene.
+function marcarCostosAltos(rows){
+  const quedan=new Map(); // si dos filas actualizan el mismo producto, vale el resultado de la última
+  rows.forEach(p=>{
+    p._costoAlto=null;if(p._errores.length) return;
+    const antes=quedan.get(p._existente)||p._existente||{costo:0,precio:0};
+    quedan.set(p._existente||p,{costo:p._costoBlank?antes.costo:p.costo,precio:p._precioBlank?antes.precio:p.precio,fila:p});
+  });
+  quedan.forEach(({costo,precio,fila})=>{
+    const veces=vecesCosto(costo,precio);
+    if(veces>=VECES_COSTO_AVISO) fila._costoAlto={costo:Number(costo),precio:Number(precio),veces};
+  });
 }
 function analizarImportacion(){
   const rows=impFilas.map(filaAProducto);
@@ -7034,6 +7060,7 @@ function analizarImportacion(){
       p._errores.push('Precio: completalo o escribí 0 si es gratuito');
     }
   });
+  marcarCostosAltos(rows);
   return rows;
 }
 function pintarPreview(ov){
@@ -7041,45 +7068,53 @@ function pintarPreview(ov){
   const importables=rows.filter(p=>!p._errores.length), conflictos=rows.filter(p=>p._errores.length);
   const pendientesDecision=rows.filter(p=>p._requiereDecision&&p._errores.length);
   let nuevos=0,actualizados=0; importables.forEach(p=>p._existente?actualizados++:nuevos++);
+  const costosAltos=rows.filter(p=>p._costoAlto);
+  if(!costosAltos.length) impSoloCostos=false;
 
   // La preview sigue compacta, pero NUNCA oculta una fila que requiere intervención.
   // Así una decisión manual en la fila 11, 500 o 50.000 no puede omitirse silenciosamente.
   const primeras=rows.slice(0,10), visibles=new Set(primeras.map(p=>p._fila));
   const faltaCero=p=>!p._errores.length&&!p._existente&&faltaCeroInicial(p.ean);
-  const revisarFuera=rows.filter(p=>!visibles.has(p._fila)&&(p._requiereDecision||p._errores.length||faltaCero(p)));
-  const muestra=[...primeras,...revisarFuera];
-  const ocultasSinProblema=Math.max(0,rows.length-muestra.length);
-  // Se muestra el valor que se va a guardar, sin redondearlo.
-  const exacto=new Intl.NumberFormat('es-AR',{maximumFractionDigits:15,useGrouping:false}), centavos=new Intl.NumberFormat('es-AR',{minimumFractionDigits:2,maximumFractionDigits:15}), dinero=n=>'$'+centavos.format(n);
+  const revisarFuera=rows.filter(p=>!visibles.has(p._fila)&&(p._requiereDecision||p._errores.length||p._costoAlto||faltaCero(p)));
+  const muestra=impSoloCostos?rows.filter(p=>p._costoAlto||p._requiereDecision&&p._errores.length):[...primeras,...revisarFuera];
+  const ocultasSinProblema=impSoloCostos?0:Math.max(0,rows.length-muestra.length);
+  const exacto=new Intl.NumberFormat('es-AR',{maximumFractionDigits:15,useGrouping:false});
+  const avisoCosto=p=>{
+    const a=p._costoAlto,igual=p._costoBlank&&p._precioBlank?'Esta fila no cambia ninguno de los dos. ':p._costoBlank?'El costo es el que ya tiene el producto. ':p._precioBlank?'El precio es el que ya tiene el producto. ':'';
+    return `<span class="imp-costo">⚠️ Revisá el costo: ${dineroImportacion(a.costo)} es ${textoVeces(a)} el precio de venta (${dineroImportacion(a.precio)}). ${igual}Fijate en los decimales y las unidades.</span>`;
+  };
+  const resumenCostos=!costosAltos.length?'':`<div class="imp-costos" role="status"><div><b>⚠️ Revisá el costo de ${costosAltos.length===1?'un producto':costosAltos.length+' productos'}.</b> Es 100 veces el precio de venta o más. Puede ser un error de decimales o de unidades. Si está bien, podés importarlo igual.</div><button type="button" class="btn ghost sm" id="impVerCostos">${impSoloCostos?'Ver todas las filas':costosAltos.length===1?'Ver solo esa fila':'Ver solo esas filas'}</button></div>`;
 
-  cont.innerHTML=!rows.length?`<div class="empty"><b>No hay filas para importar</b>Revisá la planilla.</div>`:`<table class="mtable"><thead><tr><th>Fila</th><th>Producto</th><th>Código</th><th class="r">Costo</th><th class="r">Venta</th><th class="r">Stock</th><th>Qué pasa</th></tr></thead><tbody>
+  cont.innerHTML=!rows.length?`<div class="empty"><b>No hay filas para importar</b>Revisá la planilla.</div>`:`${resumenCostos}<table class="mtable"><thead><tr><th>Fila</th><th>Producto</th><th>Código</th><th class="r">Costo</th><th class="r">Venta</th><th class="r">Stock</th><th>Qué pasa</th></tr></thead><tbody>
     ${muestra.map(p=>`<tr>
       <td data-label="Fila" class="num">${p._fila}</td>
-      <td data-label="Producto"><b>${esc(p.nombre||'—')}</b>${p.unidad==='kg'?' <span class="pill info">kg</span>':''}${p.vence?`<br><span class="mt">Vence ${esc(p.vence)}</span>`:''}${p._errores.length?`<br><span style="font-size:12px;color:var(--rojo)">${esc(p._errores.join(' · '))}</span>`:''}${faltaCero(p)?'<br><span class="mt">Puede faltar un cero adelante del código. Comparalo con el envase.</span>':''}</td>
+      <td data-label="Producto"${p._costoAlto?' class="imp-prod"':''}><b>${esc(p.nombre||'—')}</b>${p.unidad==='kg'?' <span class="pill info">kg</span>':''}${p.vence?`<br><span class="mt">Vence ${esc(p.vence)}</span>`:''}${p._errores.length?`<br><span style="font-size:12px;color:var(--rojo)">${esc(p._errores.join(' · '))}</span>`:''}${faltaCero(p)?'<br><span class="mt">Puede faltar un cero adelante del código. Comparalo con el envase.</span>':''}${p._costoAlto?avisoCosto(p):''}</td>
       <td data-label="Código" class="num" style="font-size:12.5px;color:var(--muted)">${esc(p.ean||'—')}</td>
-      <td data-label="Costo" class="r num">${p.costo==null?'—':dinero(p.costo)}</td>
-      <td data-label="Venta" class="r num">${p.precio==null?'—':dinero(p.precio)}</td>
+      <td data-label="Costo" class="r num">${p.costo==null?'—':dineroImportacion(p.costo)}</td>
+      <td data-label="Venta" class="r num">${p.precio==null?'—':dineroImportacion(p.precio)}</td>
       <td data-label="Stock" class="r num">${p.stock==null?'—':exacto.format(p.stock)}</td>
       <td data-label="Qué pasa">${p._requiereDecision?`<select class="inp" data-imp-resolve="${p._fila}" style="min-width:210px;padding:7px 9px;min-height:36px;font-size:13px">
         <option value="" ${!impResoluciones[p._fila]?'selected':''}>Elegí qué hacer</option>
         <option value="nuevo" ${impResoluciones[p._fila]==='nuevo'?'selected':''}>Crear producto nuevo</option>
         ${p._coincidenciasNombre.map(x=>`<option value="actualizar:${esc(x.id)}" ${impResoluciones[p._fila]===`actualizar:${x.id}`?'selected':''}>Actualizar ${esc(x.nombre)}${x.ean?` · ${esc(x.ean)}`:''}</option>`).join('')}
-      </select>`:p._errores.length?'<span class="pill bad">No se importa</span>':p._existente?'<span class="pill info">Actualiza</span>':'<span class="pill ok">Nuevo</span>'}</td>
+      </select>`:p._errores.length?'<span class="pill bad">No se importa</span>':p._existente?'<span class="pill info">Actualiza</span>':'<span class="pill ok">Nuevo</span>'}${p._costoAlto?' <span class="pill warn">Revisar costo</span>':''}</td>
     </tr>`).join('')}</tbody></table>${ocultasSinProblema?`<div style="padding:12px 14px;color:var(--muted);font-size:13px">${ocultasSinProblema} filas sin conflicto no se muestran en la vista previa. Todas las filas que requieren revisión sí aparecen arriba.</div>`:''}`;
   $$('[data-imp-resolve]',cont).forEach(sel=>sel.onchange=()=>{
     if(sel.value) impResoluciones[Number(sel.dataset.impResolve)]=sel.value; else delete impResoluciones[Number(sel.dataset.impResolve)];
     pintarPreview(ov);
   });
-  const res=$('#impResumen'); if(res) res.innerHTML=`<b>${nuevos}</b> nuevos · <b>${actualizados}</b> a actualizar${conflictos.length?` · <b style="color:var(--rojo)">${conflictos.length}</b> requieren revisión o no se importan`:''}${pendientesDecision.length?` · <b style="color:var(--rojo)">${pendientesDecision.length}</b> decisiones pendientes`:''}`;
+  const ver=$('#impVerCostos',cont); if(ver) ver.onclick=()=>{impSoloCostos=!impSoloCostos;pintarPreview(ov);$('#impVerCostos',cont)?.focus();};
+  const res=$('#impResumen'); if(res) res.innerHTML=`<b>${nuevos}</b> nuevos · <b>${actualizados}</b> a actualizar${conflictos.length?` · <b style="color:var(--rojo)">${conflictos.length}</b> requieren revisión o no se importan`:''}${pendientesDecision.length?` · <b style="color:var(--rojo)">${pendientesDecision.length}</b> decisiones pendientes`:''}${costosAltos.length?` · <b>${costosAltos.length}</b> con costo para revisar`:''}`;
   const btn=$('#okImp'); if(btn) btn.disabled=!importables.length||!!pendientesDecision.length;
 }
 function confirmarImportacion(ov){
   const rows=analizarImportacion(), pendientesDecision=rows.filter(p=>p._requiereDecision&&p._errores.length), validos=rows.filter(p=>!p._errores.length);
   if(pendientesDecision.length){aviso(`Hay ${pendientesDecision.length} fila${pendientesDecision.length===1?'':'s'} que requiere${pendientesDecision.length===1?'':'n'} una decisión antes de importar`,'bad');return;}
   if(!validos.length){aviso('No hay filas válidas para importar','bad');return;}
-  const descartados=rows.length-validos.length;
+  const descartados=rows.length-validos.length, costosAltos=validos.filter(p=>p._costoAlto);
+  const revisarCostos=!costosAltos.length?'':`<br><br><b>⚠️ Revisá el costo de ${costosAltos.length===1?'un producto':costosAltos.length+' productos'}.</b> Es 100 veces el precio de venta o más:<br>${costosAltos.slice(0,3).map(p=>`<b>${esc(p.nombre)}</b>: costo ${dineroImportacion(p._costoAlto.costo)}, precio ${dineroImportacion(p._costoAlto.precio)} (${textoVeces(p._costoAlto)})`).join('<br>')}${costosAltos.length>3?`<br>y ${costosAltos.length-3} más.`:''}<br>Si continuás, se guardan así.`;
   confirmar('Importar productos',
-    `Vas a importar <b>${validos.length}</b> filas válidas.${descartados?` <b>${descartados}</b> filas con conflicto o datos inválidos se van a saltear.`:''}<br><br>Las celdas vacías <b>no reemplazan</b> datos existentes; un cero escrito explícitamente sí se importa.`,
+    `Vas a importar <b>${validos.length}</b> filas válidas.${descartados?` <b>${descartados}</b> filas con conflicto o datos inválidos se van a saltear.`:''}<br><br>Las celdas vacías <b>no reemplazan</b> datos existentes; un cero escrito explícitamente sí se importa.${revisarCostos}`,
     ()=>{
       let nuevos=0,actualizados=0;
       validos.forEach(p=>{
@@ -7109,7 +7144,7 @@ function confirmarImportacion(ov){
         }
       });
       guardar(); cerrarModal(); render(); aviso(`Importados: ${nuevos} nuevos y ${actualizados} actualizados${descartados?` · ${descartados} omitidos`:''}`,'ok');
-    },'Importar','verde');
+    },costosAltos.length?'Continuar igualmente':'Importar','verde',costosAltos.length?{texto:'Revisar',hacer:()=>{document.body.appendChild(ov);impSoloCostos=true;pintarPreview(ov);$('#impPreview',ov).scrollIntoView({block:'start'});$('#impVerCostos',ov)?.focus({preventScroll:true});}}:null);
 }
 
 const MOTIVOS=['Rotura','Vencido','Diferencia de inventario','Consumo interno','Robo o faltante','Otro'];
