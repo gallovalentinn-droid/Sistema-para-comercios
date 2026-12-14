@@ -1,4 +1,4 @@
-# REV116 r2: códigos, precios y stock al importar Excel
+# REV116 r3: códigos, precios y stock al importar Excel
 
 Candidato para revisión independiente. **No se publicó nada, no hay migraciones y no se tocó producción.**
 
@@ -51,19 +51,35 @@ El importador leía los números con el formato de la celda. Excel entrega 1500 
 **A tener en cuenta**
 
 - Se guarda el valor original de la celda, no el que muestra. Si una fórmula da 1234,5678 y Excel muestra 1.234,57, se guarda 1234,5678 y la vista previa lo muestra completo.
-- Con formato de porcentaje, 50 % se importa como 0,5. Antes era 50.
-- Una celda con error de Excel (`#N/A`, `#DIV/0!`) se sigue leyendo como vacía, igual que antes. En un producto nuevo, un costo con error queda en 0.
+- El servidor guarda el precio de venta con dos decimales (el costo, con cuatro). Después de sincronizar, ese 1234,5678 queda en 1234,57. Ya pasaba al cargar un precio a mano. No se cambió.
 
+## r3: errores de Excel y porcentajes
+
+| En costo, precio o cantidades | Antes (r2) | Ahora |
+|---|---|---|
+| Error de Excel (`#N/A`, `#DIV/0!`, `#VALUE!`, `#REF!` y los demás) | Se leía como vacío | No se importa |
+| Porcentaje (25 %) | 0,25 | No se importa |
+| `25%` escrito como texto o en CSV | 25 | No se importa |
+| `#¡DIV/0!` escrito en un CSV | **0** | No se importa |
+
+- **Mensaje:** dice la fila, la celda y qué hacer. Ejemplo: «Precio de costo (celda D2): la celda tiene un error de Excel (#N/A). Corregí la fórmula o escribí el número».
+- **Número de fila:** ahora es el de la planilla. Antes quedaba corrido si había filas vacías.
+- **Las demás filas continúan.** Una fila con un número inválido y un nombre ambiguo trababa toda la importación, porque pedía una decisión que no la arreglaba. Ya no la pide.
+- **Cero, vacío y error** siguen siendo tres casos distintos: se importa, no pisa datos y no se importa.
+- **Fuera de alcance:** un error de Excel en la columna del código o del nombre se sigue leyendo como vacío.
 ## Verificado localmente
 
-- `tests/importar-codigos-excel.test.cjs`: 17 pruebas, 6 nuevas en r2. Las 6 fallaban antes. En la de texto y CSV, lo que fallaba era el HTML con extensión `.xls`.
+- `tests/importar-codigos-excel.test.cjs`: 22 pruebas: 11 de r1, 6 de r2 y 5 de r3. Las de r2 y r3 fallaban antes de cada corrección.
+- `tests/importar-celdas-excel.test.cjs`: las 30 pruebas de Codex, sin cambios de contenido. Fallaban 18; ahora pasan las 30.
+- 600 planillas armadas al azar, con filas vacías y errores: las 2.745 filas coinciden con su número, nombre y precio. No quedó como prueba del repositorio.
+- 50.000 filas en XLSX: 4,2 s de lectura y análisis en esta computadora.
 - `tests/browser-importar-numeros.cjs`: la prueba de Codex, sin cambios de contenido. Fallaba en 1366, 768 y 390 px; ahora pasa en los tres.
-- `tests/browser-importar-codigos-excel.cjs`: suma XLS y XLSX, columna reasignada, producto existente, celda vacía, cero y fecha. Compara la vista previa con lo guardado. Aprobado en los tres tamaños.
+- `tests/browser-importar-codigos-excel.cjs`: suma XLS y XLSX, columna reasignada, producto existente, celda vacía, cero, fecha, error y porcentaje. Compara la vista previa con lo guardado. Aprobado en los tres tamaños.
 - Recorridos existentes de productos y presentaciones: aprobados.
-- Suite completa: 935 pruebas, 929 pasan, 0 fallan, 6 omitidas por Docker.
+- Suite completa: 970 pruebas, 964 pasan, 0 fallan, 6 omitidas por Docker.
 
 ```powershell
-node --test tests/importar-codigos-excel.test.cjs
+node --test tests/importar-codigos-excel.test.cjs tests/importar-celdas-excel.test.cjs
 node tests/browser-importar-numeros.cjs
 node tests/browser-importar-codigos-excel.cjs
 ```
@@ -72,8 +88,8 @@ node tests/browser-importar-codigos-excel.cjs
 ## Para la integración
 
 - **REV115:** una fusión de prueba solo choca en la identidad de build, el manifiesto y sus pruebas. El código del importador y el del lector se unen solos. REV114 no se comprobó. El número 116 se puede cambiar según el orden de publicación.
-- **Productos ya cargados con `7.7909E+12`:** esta corrección no los modifica. Al volver a importar el Excel, la pantalla pide elegir a qué producto corresponde cada uno. Falta medir cuántos hay.
-- **Precios y stock ya importados mal:** esta corrección no los modifica. Falta medir cuántos hay. Al volver a importar el mismo Excel se corrigen el precio y el costo, pero el stock se reemplaza por el de la planilla.
+- **Productos ya cargados con `7.7909E+12`:** esta corrección no los modifica. Al volver a importar el Excel, la pantalla pide elegir a qué producto corresponde cada uno. La cantidad se midió aparte.
+- **Precios y stock ya importados mal:** esta corrección no los modifica. La cantidad se midió aparte. Al volver a importar el mismo Excel se corrigen el precio y el costo, pero el stock se reemplaza por el de la planilla.
 - **`0779…` y `779…`:** la importación los sigue comparando como textos distintos. Corresponde a la clave normalizada que diseña Codex.
 
 ## Reversión
