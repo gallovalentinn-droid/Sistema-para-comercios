@@ -691,6 +691,7 @@ table td.r .inp{text-align:right;font-variant-numeric:tabular-nums;font-feature-
 .leyenda-item .punto{width:10px;height:10px;border-radius:99px;flex:none}
 .leyenda-item b{margin-left:auto;font-weight:600}
 .leyenda-item .pct{color:var(--muted);font-size:13px;min-width:38px;text-align:right;font-family:var(--mono)}
+.imp-costos{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;background:var(--ambar-l);color:var(--txt);border-left:4px solid var(--ambar);padding:12px 14px;font-size:14px;line-height:1.5}.imp-costos>div{flex:1 1 260px}.imp-costo{display:block;margin-top:4px;padding:5px 8px;border-radius:7px;background:var(--ambar-l);color:var(--txt);font-size:12.5px;line-height:1.45}@media(max-width:760px){#impPreview td.imp-prod{flex-wrap:wrap}#impPreview td.imp-prod>b{flex:1}#impPreview td.imp-prod .imp-costo{flex:1 1 100%;text-align:left}}
 .nota-dash{background:var(--primary-l);color:var(--tema-texto,var(--ink-2));padding:13px 15px;border-radius:10px;font-size:14px;line-height:1.6}
 .kpi small.formula,.formula{display:block;color:var(--muted);font-size:12.5px;line-height:1.6;margin-top:5px}
 .formula .num{color:var(--txt);font-weight:600}
@@ -1257,8 +1258,8 @@ body:has(.ov.reader-v2) #mcLectorLaboratorio{display:none!important}
 const MICOMERCIO_BUILD=Object.freeze({
   version:'6.0.0-f6-rc2',
   phase:'F6',
-  packageRevision:115,
-  packageEdition:'2026-12-13-rev115-lector-ean-cuit-r5',
+  packageRevision:118,
+  packageEdition:'2026-12-14-rev118-integracion-115-116',
   baseBuild:'5.0.0-f5-rc2',
   projectionContract:'f5-projection-v1',
   configContract:'11-canonical+6-legacy-only',
@@ -4271,10 +4272,13 @@ const cerrarModal=()=>{ const o=$('#ov'); o&&o.remove();if(typeof f62PintarActua
 function cerrarModalUsuario(){const o=$('#ov');if(o?.mpCerrar)o.mpCerrar();else if(!o?.productoGuardando)cerrarModal();}
 document.addEventListener('keydown',e=>{ if(e.key==='Escape') cerrarModalUsuario(); });
 
-function confirmar(titulo,texto,alAceptar,textoBoton='Confirmar',clase='rojo'){
+function confirmar(titulo,texto,alAceptar,textoBoton='Confirmar',clase='rojo',volver=null){
   modal({titulo,cuerpo:`<p style="margin:0;line-height:1.6">${texto}</p>`,
-    pie:`<button class="btn ghost" data-cerrar>Cancelar</button><button class="btn ${clase}" id="okC">${textoBoton}</button>`,
-    alAbrir:ov=>$('#okC',ov).onclick=()=>{cerrarModal();alAceptar();}});
+    pie:`${volver?`<button class="btn ghost" id="volverC">${volver.texto}</button>`:'<button class="btn ghost" data-cerrar>Cancelar</button>'}<button class="btn ${clase}" id="okC">${textoBoton}</button>`,
+    alAbrir:ov=>{
+      $('#okC',ov).onclick=()=>{cerrarModal();alAceptar();};
+      if(volver) $('#volverC',ov).onclick=()=>{cerrarModal();volver.hacer();};
+    }});
 }
 
 /* ═══════════════════════════════════════════════════════
@@ -6698,7 +6702,7 @@ function deshacerUltimoCambioPrecios(){
   {k:'vence',txt:'Vencimiento',alias:['vencimiento','vence','fecha de vencimiento']}
 ];
 const MAX_IMPORT_BYTES=15*1024*1024, MAX_IMPORT_FILAS=50000;
-let impFilas=[], impMapa={}, impEncabezados=[], impResoluciones={};
+let impFilas=[], impMapa={}, impEncabezados=[], impResoluciones={}, impSoloCostos=false;
 const normCab=v=>normalizarTexto(v).replace(/[^a-z0-9]+/g,' ').trim();
 function scoreColumna(encabezado,campo){
   const h=normCab(encabezado); if(!h) return 0;
@@ -6745,8 +6749,80 @@ function numImportacion(v){
   const n=Number((neg?'-':'')+t);
   return {blank:false,ok:Number.isFinite(n),value:Number.isFinite(n)?n:null};
 }
-function celdaTexto(f,k){const i=impMapa[k];return i>=0&&i<f.length?String(f[i]??'').trim():'';}
-function celdaNumero(f,k){const i=impMapa[k];return i>=0&&i<f.length?numImportacion(f[i]):{blank:true,ok:true,value:null};}
+// Excel guarda muchos códigos como número y los muestra redondeados (7.79E+12) o con miles. Devuelve los dígitos completos.
+// Solo cambia la forma: los ceros iniciales se conservan si el formato de la celda los muestra y nunca se agregan.
+function codigoDeNumero(texto,n){
+  if(!Number.isInteger(n)||n<0) return texto;
+  if(n>=1e15) return n.toExponential().toUpperCase(); // Excel guarda 15 dígitos: este código ya está incompleto.
+  if(/^\d(?:[.,]\d+)?E\+?\d+$/i.test(texto)) return String(n);
+  const digitos=[texto.replace(/[.,]0+$/,''),texto].map(t=>t.replace(/[\s.,'-]/g,'')).find(d=>/^\d+$/.test(d)&&Number(d)===n);
+  return digitos??texto; // fechas y otros formatos quedan como se ven
+}
+// Códigos por columna, para que sirvan con cualquier columna que se elija después. Los demás campos no los usan.
+function codigosDeFila(fila,cruda){
+  const codigos={};
+  cruda.forEach((v,i)=>{if(typeof v==='number'){const t=String(fila[i]??'').trim(),c=codigoDeNumero(t,v);if(c!==t)codigos[i]=c;}});
+  return codigos;
+}
+// Excel muestra 1500 como 1,500 y 1.25 como 1.250: leer ese texto cambia el importe. Se usa el número guardado en la celda.
+// 15 dígitos es la precisión de Excel: quita el ruido de las fórmulas (0.1+0.2) sin redondear el valor.
+// Errores de fórmula, porcentajes y fechas no son un importe ni una cantidad: se marcan con su motivo.
+function numeroDeCelda(x){
+  if(x.t==='e') return {error:String(x.w||'#ERROR')};
+  if(x.t==='d') return {fecha:true};
+  if(x.t!=='n'||typeof x.v!=='number') return undefined;
+  const formato=String(x.z||'');
+  if(formato.includes('%')) return {porcentaje:String(x.w||'%').trim()};
+  if(formato&&XLSX.SSF.is_date(formato)) return {fecha:true}; // Excel guarda las fechas como un número de días.
+  return Number(x.v.toPrecision(15));
+}
+// Filas como texto, igual que siempre, más lo que hay guardado en cada celda y en qué fila de la planilla está.
+function leerHoja(hoja){
+  const filas=XLSX.utils.sheet_to_json(hoja,{header:1,blankrows:false,defval:'',raw:false});
+  if(!hoja?.['!ref']) return filas;
+  const {s,e}=XLSX.utils.decode_range(hoja['!ref']), porFila=new Map();
+  for(const k in hoja){
+    if(k[0]==='!') continue;
+    const x=hoja[k],{r,c}=XLSX.utils.decode_cell(k);
+    if(r<s.r||r>e.r||c<s.c||c>e.c) continue;
+    if(!porFila.has(r)) porFila.set(r,{celdas:[],conDatos:false});
+    const fila=porFila.get(r);fila.celdas.push([c-s.c,x]);
+    if(x.t!=='e'&&x.t!=='z'&&x.v!=null) fila.conDatos=true; // mismo criterio de la biblioteca para saltear filas vacías
+  }
+  const usadas=[...porFila].filter(([,fila])=>fila.conDatos).sort((a,b)=>a[0]-b[0]);
+  if(usadas.length!==filas.length) throw new Error('No pude leer bien las filas de la planilla. Guardala de nuevo como .xlsx e intentá otra vez.');
+  filas.forEach((f,i)=>{
+    const [r,{celdas}]=usadas[i],cruda=[];f.numeros={};
+    celdas.forEach(([c,x])=>{const n=numeroDeCelda(x);if(n!==undefined)f.numeros[c]=n;if(x.t==='n')cruda[c]=x.v;});
+    f.fila=r+1;f.columnaInicial=s.c;f.codigos=codigosDeFila(f,cruda);
+  });
+  return filas;
+}
+function celdaDe(f,k,fila){
+  let n=impMapa[k]+(f.columnaInicial||0)+1,letras='';
+  for(;n>0;n=Math.floor((n-1)/26)) letras=String.fromCharCode(65+(n-1)%26)+letras;
+  return letras+fila;
+}
+// Los códigos UPC tienen 12 dígitos y pueden empezar con cero. Si falta, se avisa y no se agrega.
+function faltaCeroInicial(codigo){
+  if(!/^\d{9,11}$/.test(codigo)) return false;
+  return [...codigo.padStart(12,'0')].reduce((s,d,i)=>s+Number(d)*(i%2?1:3),0)%10===0;
+}
+function celdaTexto(f,k){
+  const i=impMapa[k];if(!(i>=0&&i<f.length)) return '';
+  const t=String((k==='ean'?f.codigos?.[i]:null)??f[i]??'').trim();
+  return k==='ean'?t.replace(/^(\d{8,14})[.,]0{1,2}$/,'$1'):t;
+}
+function celdaNumero(f,k){
+  const i=impMapa[k];if(!(i>=0&&i<f.length)) return {blank:true,ok:true,value:null};
+  const n=f.numeros?.[i]; // Solo en XLS y XLSX. En CSV y celdas de texto vale lo que está escrito.
+  if(typeof n==='number') return numImportacion(n);
+  const t=String(f[i]??'').trim(), motivo=n||(/^#[^\d\s#]/.test(t)?{error:t}:t.includes('%')?{porcentaje:t}:null);
+  return motivo?{blank:false,ok:false,value:null,...motivo}:numImportacion(f[i]);
+}
+// El importe se muestra como se guarda, sin redondearlo.
+const dineroImportacion=n=>'$'+new Intl.NumberFormat('es-AR',{minimumFractionDigits:2,maximumFractionDigits:15}).format(n);
+const textoVeces=a=>`unas ${new Intl.NumberFormat('es-AR').format(Math.floor(a.veces))} veces`;
  function parsearCSV(texto){
    let s=String(texto||'').replace(/^\ufeff/,'');
    let separadorExplicito='';
@@ -6784,7 +6860,7 @@ function celdaNumero(f,k){const i=impMapa[k];return i>=0&&i<f.length?numImportac
  /* CATALOG_IMPORT_RULES_END */
 
 function panelImportar(){
-  impFilas=[]; impMapa={}; impEncabezados=[]; impResoluciones={};
+  impFilas=[]; impMapa={}; impEncabezados=[]; impResoluciones={}; impSoloCostos=false;
   modal({titulo:'Importar productos desde Excel o CSV', ancho:true,
     cuerpo:`
       <p style="margin:0 0 14px;color:var(--muted);line-height:1.6">Subí una planilla con tus productos. La primera fila tiene que tener los títulos de cada columna (Nombre, Precio, Stock, etc.). Después vas a poder revisar todo antes de confirmar.</p>
@@ -6803,14 +6879,20 @@ function panelImportar(){
 }
 
 function descargarPlantilla(){
-  const csv='Nombre;Código de barras;Rubro;Proveedor;Precio de costo;Precio de venta;Stock;Stock mínimo;Stock deseado;Unidad;Vencimiento\r\n'
-    +'Coca-Cola 500 ml;07790895000997;Bebidas;Distribuidora Sur;900;1500;12;6;24;unidad;\r\n'
-    +'Queso fresco;07790040991002;Almacén;Mayorista Centro;3800;7000;2,5;1;4;kg;2026-10-05\r\n';
-  const blob=new Blob(['\ufeff'+csv],{type:'text/csv;charset=utf-8'});
-  const a=document.createElement('a');
-  a.href=URL.createObjectURL(blob); a.download='plantilla-productos.csv'; a.click();
-  URL.revokeObjectURL(a.href);
-  aviso('Plantilla descargada','ok');
+  if(typeof XLSX==='undefined'){aviso('No se pudo cargar el componente de Excel. Recargá la página e intentá de nuevo.','bad');return;}
+  try{
+    const ws=XLSX.utils.aoa_to_sheet([
+      ['Nombre','Código de barras','Rubro','Proveedor','Precio de costo','Precio de venta','Stock','Stock mínimo','Stock deseado','Unidad','Vencimiento'],
+      ['Coca-Cola 500 ml','7790895000997','Bebidas','Distribuidora Sur',900,1500,12,6,24,'unidad',''],
+      ['Queso fresco','7790040991002','Almacén','Mayorista Centro',3800,7000,2.5,1,4,'kg','2026-10-05']
+    ]);
+    // Código en formato Texto, también en las filas vacías: Excel no borra los ceros ni redondea lo que se escriba.
+    for(let fila=2;fila<=1000;fila++)ws['B'+fila]={...(ws['B'+fila]||{t:'s',v:''}),z:'@'};
+    ws['!ref']='A1:K1000';ws['!cols']=[{wch:30},{wch:20},{wch:16},{wch:22},{wch:16},{wch:16},{wch:10},{wch:14},{wch:14},{wch:10},{wch:14}];
+    const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,'Productos');
+    XLSX.writeFile(wb,'plantilla-productos.xlsx',{compression:true});
+    aviso('Plantilla descargada','ok');
+  }catch(error){console.error(error);aviso('No se pudo generar la plantilla. Volvé a intentarlo.','bad');}
 }
 
 async function leerPlanilla(file,ov){
@@ -6820,19 +6902,19 @@ async function leerPlanilla(file,ov){
     if(file.size>MAX_IMPORT_BYTES) throw new Error('El archivo supera 15 MB. Dividilo en más de una planilla.');
     const esTexto=/\.(csv|tsv)$/i.test(file.name||'');
     let filas;
-    if(esTexto) filas=parsearCSV(await file.text());
+    if(esTexto){filas=parsearCSV(await file.text());filas.forEach((f,i)=>{f.fila=i+1;});}
     else{
       if(typeof XLSX==='undefined') throw new Error('No se pudo cargar el lector de Excel. Revisá los archivos del sistema.');
       const buf=await file.arrayBuffer();
-      const wb=XLSX.read(buf,{type:'array'});
-      const hoja=wb.Sheets[wb.SheetNames[0]];
-      filas=XLSX.utils.sheet_to_json(hoja,{header:1,blankrows:false,defval:'',raw:false});
+      // raw: si el .xls es en realidad texto o HTML, no se convierte «1.500» en 1,5. No afecta a los Excel reales.
+      const wb=XLSX.read(buf,{type:'array',raw:true,cellNF:true});
+      filas=leerHoja(wb.Sheets[wb.SheetNames[0]]);
     }
     if(!filas||filas.length<2) throw new Error('La planilla no tiene datos suficientes (hace falta la fila de títulos y al menos un producto).');
     if(filas.length-1>MAX_IMPORT_FILAS) throw new Error(`La planilla tiene más de ${MAX_IMPORT_FILAS.toLocaleString('es-AR')} filas. Dividila en partes.`);
     impEncabezados=filas[0].map(h=>String(h||'').trim());
     impFilas=filas.slice(1).filter(f=>f.some(c=>String(c??'').trim()!==''));
-    impMapa=detectarMapa(impEncabezados);
+    impMapa=detectarMapa(impEncabezados);impSoloCostos=false;
     pintarImportacion(ov);
   }catch(e){
     console.error(e); aviso(e.message||'No pude leer ese archivo','bad');
@@ -6858,7 +6940,7 @@ function pintarImportacion(ov){
     </div>
     <div class="card"><div class="card-h"><h2>Vista previa</h2></div><div id="impPreview"></div></div>`;
   $$('[data-imp]',c).forEach(sel=>sel.onchange=()=>{
-    impResoluciones={};
+    impResoluciones={};impSoloCostos=false;
     impMapa[sel.dataset.imp]=parseInt(sel.value,10);
     // Una columna no puede representar dos campos al mismo tiempo.
     if(impMapa[sel.dataset.imp]>=0) $$('[data-imp]',c).filter(x=>x!==sel&&parseInt(x.value,10)===impMapa[sel.dataset.imp]).forEach(x=>{x.value='-1';impMapa[x.dataset.imp]=-1;});
@@ -6876,8 +6958,10 @@ function filaAProducto(f,ix){
   if(/^\d{1,2}\/\d{1,2}\/\d{4}$/.test(venceTexto)){
     const [d,m,a]=venceTexto.split('/');vence=`${a}-${m.padStart(2,'0')}-${d.padStart(2,'0')}`;
   }
-  const p={_fila:ix+2,nombre,ean:celdaTexto(f,'ean'),rubro:celdaTexto(f,'rubro'),proveedor:celdaTexto(f,'proveedor'),unidad,vence,_unidadBlank:!unidadTexto,_venceBlank:!venceTexto,_errores:[]};
+  const p={_fila:f.fila??ix+2,nombre,ean:celdaTexto(f,'ean'),rubro:celdaTexto(f,'rubro'),proveedor:celdaTexto(f,'proveedor'),unidad,vence,_unidadBlank:!unidadTexto,_venceBlank:!venceTexto,_errores:[]};
   if(!nombre) p._errores.push('Falta el nombre');
+  // Notación científica en texto: ya no están todos los dígitos y no se pueden adivinar.
+  if(/^\d+(?:[.,]\d+E\+?|E\+)\d+$/i.test(p.ean)){p._codigoPerdido=true;p._errores.push(`La planilla redondeó el código (${p.ean}). Corregilo en el archivo, o subí el Excel original (.xlsx)`);}
   if(unidadTexto&&!unidad)p._errores.push('Unidad: usá unidad o kg');
   if(venceTexto){
     const d=/^(\d{4})-(\d{2})-(\d{2})$/.exec(vence);
@@ -6885,15 +6969,42 @@ function filaAProducto(f,ix){
   }
   ['costo','precio','stock','stockMin','stockDeseado'].forEach(k=>{
     const r=celdaNumero(f,k); p[k]=r.value; p['_'+k+'Blank']=r.blank;
-    if(!r.ok) p._errores.push(`${CAMPOS_IMPORT.find(c=>c.k===k).txt}: número inválido`);
-    else if(!r.blank&&r.value<0) p._errores.push(`${CAMPOS_IMPORT.find(c=>c.k===k).txt}: no puede ser negativo`);
+    if(r.ok&&(r.blank||r.value>=0)) return;
+    const que=k==='precio'||k==='costo'?'el importe':'la cantidad';
+    p._errores.push(`${CAMPOS_IMPORT.find(c=>c.k===k).txt} (celda ${celdaDe(f,k,p._fila)}): ${
+      r.error?`la celda tiene un error de Excel (${r.error}). Corregí la fórmula o escribí el número`
+      :r.porcentaje?`la celda tiene un porcentaje (${r.porcentaje}). Escribí ${que} en formato Número`
+      :r.fecha?'la celda tiene una fecha. Escribí el número en formato Número'
+      :!r.ok?'número inválido':'no puede ser negativo'}`);
   });
   return p;
+}
+// Un costo 100 veces mayor que el precio casi siempre es un decimal o una unidad mal leídos. Se avisa y no se corrige.
+const VECES_COSTO_AVISO=100;
+function vecesCosto(costo,precio){
+  const c=Number(costo),p=Number(precio);
+  return c>0&&p>0?Number((c/p).toPrecision(12)):0; // 110/1.1 da 99.99999999999999
+}
+// Compara lo que va a quedar guardado: lo que trae la planilla o, si la celda está vacía, lo que el producto ya tiene.
+function marcarCostosAltos(rows){
+  const quedan=new Map(); // si dos filas actualizan el mismo producto, vale el resultado de la última
+  rows.forEach(p=>{
+    p._costoAlto=null;if(p._errores.length) return;
+    const antes=quedan.get(p._existente)||p._existente||{costo:0,precio:0};
+    quedan.set(p._existente||p,{costo:p._costoBlank?antes.costo:p.costo,precio:p._precioBlank?antes.precio:p.precio,fila:p});
+  });
+  quedan.forEach(({costo,precio,fila})=>{
+    const veces=vecesCosto(costo,precio);
+    if(veces>=VECES_COSTO_AVISO) fila._costoAlto={costo:Number(costo),precio:Number(precio),veces};
+  });
 }
 function analizarImportacion(){
   const rows=impFilas.map(filaAProducto);
   const seenEan=new Map(), seenNom=new Map();
   rows.forEach(p=>{
+    p._existente=null; p._requiereDecision=false; p._coincidenciasNombre=[];
+    // Sin el código completo no se compara con nada: la fila no se importa y no pide otras decisiones.
+    if(p._codigoPerdido) return;
     const ne=normalizarTexto(p.ean), nn=normalizarTexto(p.nombre);
     if(ne){
       if(seenEan.has(ne)) p._errores.push(`Código repetido en la planilla (fila ${seenEan.get(ne)._fila})`);
@@ -6913,13 +7024,12 @@ function analizarImportacion(){
 
     const porEan=p.ean?db.productos.find(x=>String(x.ean||'').trim()===p.ean):null;
     const porNombre=p.nombre?db.productos.filter(x=>normalizarTexto(x.nombre)===nn):[];
-    p._existente=null; p._requiereDecision=false; p._coincidenciasNombre=[];
 
     if(p.ean){
       if(porEan){
         // Con EAN existente, el EAN es la identidad autoritativa. El nombre puede incluso estar cambiando.
         p._existente=porEan;
-      } else if(porNombre.length){
+      } else if(porNombre.length&&!p._errores.length){ // una fila que ya no se puede importar no pide decisiones
         // EAN nuevo + nombre existente es ambiguo: nunca modificar silenciosamente un producto por nombre.
         p._requiereDecision=true;
         p._coincidenciasNombre=porNombre;
@@ -6950,6 +7060,7 @@ function analizarImportacion(){
       p._errores.push('Precio: completalo o escribí 0 si es gratuito');
     }
   });
+  marcarCostosAltos(rows);
   return rows;
 }
 function pintarPreview(ov){
@@ -6957,42 +7068,53 @@ function pintarPreview(ov){
   const importables=rows.filter(p=>!p._errores.length), conflictos=rows.filter(p=>p._errores.length);
   const pendientesDecision=rows.filter(p=>p._requiereDecision&&p._errores.length);
   let nuevos=0,actualizados=0; importables.forEach(p=>p._existente?actualizados++:nuevos++);
+  const costosAltos=rows.filter(p=>p._costoAlto);
+  if(!costosAltos.length) impSoloCostos=false;
 
   // La preview sigue compacta, pero NUNCA oculta una fila que requiere intervención.
   // Así una decisión manual en la fila 11, 500 o 50.000 no puede omitirse silenciosamente.
   const primeras=rows.slice(0,10), visibles=new Set(primeras.map(p=>p._fila));
-  const revisarFuera=rows.filter(p=>!visibles.has(p._fila)&&(p._requiereDecision||p._errores.length));
-  const muestra=[...primeras,...revisarFuera];
-  const ocultasSinProblema=Math.max(0,rows.length-muestra.length);
+  const faltaCero=p=>!p._errores.length&&!p._existente&&faltaCeroInicial(p.ean);
+  const revisarFuera=rows.filter(p=>!visibles.has(p._fila)&&(p._requiereDecision||p._errores.length||p._costoAlto||faltaCero(p)));
+  const muestra=impSoloCostos?rows.filter(p=>p._costoAlto||p._requiereDecision&&p._errores.length):[...primeras,...revisarFuera];
+  const ocultasSinProblema=impSoloCostos?0:Math.max(0,rows.length-muestra.length);
+  const exacto=new Intl.NumberFormat('es-AR',{maximumFractionDigits:15,useGrouping:false});
+  const avisoCosto=p=>{
+    const a=p._costoAlto,igual=p._costoBlank&&p._precioBlank?'Esta fila no cambia ninguno de los dos. ':p._costoBlank?'El costo es el que ya tiene el producto. ':p._precioBlank?'El precio es el que ya tiene el producto. ':'';
+    return `<span class="imp-costo">⚠️ Revisá el costo: ${dineroImportacion(a.costo)} es ${textoVeces(a)} el precio de venta (${dineroImportacion(a.precio)}). ${igual}Fijate en los decimales y las unidades.</span>`;
+  };
+  const resumenCostos=!costosAltos.length?'':`<div class="imp-costos" role="status"><div><b>⚠️ Revisá el costo de ${costosAltos.length===1?'un producto':costosAltos.length+' productos'}.</b> Es 100 veces el precio de venta o más. Puede ser un error de decimales o de unidades. Si está bien, podés importarlo igual.</div><button type="button" class="btn ghost sm" id="impVerCostos">${impSoloCostos?'Ver todas las filas':costosAltos.length===1?'Ver solo esa fila':'Ver solo esas filas'}</button></div>`;
 
-  cont.innerHTML=!rows.length?`<div class="empty"><b>No hay filas para importar</b>Revisá la planilla.</div>`:`<table class="mtable"><thead><tr><th>Fila</th><th>Producto</th><th>Código</th><th class="r">Costo</th><th class="r">Venta</th><th class="r">Stock</th><th>Qué pasa</th></tr></thead><tbody>
+  cont.innerHTML=!rows.length?`<div class="empty"><b>No hay filas para importar</b>Revisá la planilla.</div>`:`${resumenCostos}<table class="mtable"><thead><tr><th>Fila</th><th>Producto</th><th>Código</th><th class="r">Costo</th><th class="r">Venta</th><th class="r">Stock</th><th>Qué pasa</th></tr></thead><tbody>
     ${muestra.map(p=>`<tr>
       <td data-label="Fila" class="num">${p._fila}</td>
-      <td data-label="Producto"><b>${esc(p.nombre||'—')}</b>${p.unidad==='kg'?' <span class="pill info">kg</span>':''}${p.vence?`<br><span class="mt">Vence ${esc(p.vence)}</span>`:''}${p._errores.length?`<br><span style="font-size:12px;color:var(--rojo)">${esc(p._errores.join(' · '))}</span>`:''}</td>
+      <td data-label="Producto"${p._costoAlto?' class="imp-prod"':''}><b>${esc(p.nombre||'—')}</b>${p.unidad==='kg'?' <span class="pill info">kg</span>':''}${p.vence?`<br><span class="mt">Vence ${esc(p.vence)}</span>`:''}${p._errores.length?`<br><span style="font-size:12px;color:var(--rojo)">${esc(p._errores.join(' · '))}</span>`:''}${faltaCero(p)?'<br><span class="mt">Puede faltar un cero adelante del código. Comparalo con el envase.</span>':''}${p._costoAlto?avisoCosto(p):''}</td>
       <td data-label="Código" class="num" style="font-size:12.5px;color:var(--muted)">${esc(p.ean||'—')}</td>
-      <td data-label="Costo" class="r num">${p._costoBlank?'—':$m(p.costo)}</td>
-      <td data-label="Venta" class="r num">${p._precioBlank?'—':$m(p.precio)}</td>
-      <td data-label="Stock" class="r num">${p._stockBlank?'—':p.stock}</td>
+      <td data-label="Costo" class="r num">${p.costo==null?'—':dineroImportacion(p.costo)}</td>
+      <td data-label="Venta" class="r num">${p.precio==null?'—':dineroImportacion(p.precio)}</td>
+      <td data-label="Stock" class="r num">${p.stock==null?'—':exacto.format(p.stock)}</td>
       <td data-label="Qué pasa">${p._requiereDecision?`<select class="inp" data-imp-resolve="${p._fila}" style="min-width:210px;padding:7px 9px;min-height:36px;font-size:13px">
         <option value="" ${!impResoluciones[p._fila]?'selected':''}>Elegí qué hacer</option>
         <option value="nuevo" ${impResoluciones[p._fila]==='nuevo'?'selected':''}>Crear producto nuevo</option>
         ${p._coincidenciasNombre.map(x=>`<option value="actualizar:${esc(x.id)}" ${impResoluciones[p._fila]===`actualizar:${x.id}`?'selected':''}>Actualizar ${esc(x.nombre)}${x.ean?` · ${esc(x.ean)}`:''}</option>`).join('')}
-      </select>`:p._errores.length?'<span class="pill bad">No se importa</span>':p._existente?'<span class="pill info">Actualiza</span>':'<span class="pill ok">Nuevo</span>'}</td>
+      </select>`:p._errores.length?'<span class="pill bad">No se importa</span>':p._existente?'<span class="pill info">Actualiza</span>':'<span class="pill ok">Nuevo</span>'}${p._costoAlto?' <span class="pill warn">Revisar costo</span>':''}</td>
     </tr>`).join('')}</tbody></table>${ocultasSinProblema?`<div style="padding:12px 14px;color:var(--muted);font-size:13px">${ocultasSinProblema} filas sin conflicto no se muestran en la vista previa. Todas las filas que requieren revisión sí aparecen arriba.</div>`:''}`;
   $$('[data-imp-resolve]',cont).forEach(sel=>sel.onchange=()=>{
     if(sel.value) impResoluciones[Number(sel.dataset.impResolve)]=sel.value; else delete impResoluciones[Number(sel.dataset.impResolve)];
     pintarPreview(ov);
   });
-  const res=$('#impResumen'); if(res) res.innerHTML=`<b>${nuevos}</b> nuevos · <b>${actualizados}</b> a actualizar${conflictos.length?` · <b style="color:var(--rojo)">${conflictos.length}</b> requieren revisión o no se importan`:''}${pendientesDecision.length?` · <b style="color:var(--rojo)">${pendientesDecision.length}</b> decisiones pendientes`:''}`;
+  const ver=$('#impVerCostos',cont); if(ver) ver.onclick=()=>{impSoloCostos=!impSoloCostos;pintarPreview(ov);$('#impVerCostos',cont)?.focus();};
+  const res=$('#impResumen'); if(res) res.innerHTML=`<b>${nuevos}</b> nuevos · <b>${actualizados}</b> a actualizar${conflictos.length?` · <b style="color:var(--rojo)">${conflictos.length}</b> requieren revisión o no se importan`:''}${pendientesDecision.length?` · <b style="color:var(--rojo)">${pendientesDecision.length}</b> decisiones pendientes`:''}${costosAltos.length?` · <b>${costosAltos.length}</b> con costo para revisar`:''}`;
   const btn=$('#okImp'); if(btn) btn.disabled=!importables.length||!!pendientesDecision.length;
 }
 function confirmarImportacion(ov){
   const rows=analizarImportacion(), pendientesDecision=rows.filter(p=>p._requiereDecision&&p._errores.length), validos=rows.filter(p=>!p._errores.length);
   if(pendientesDecision.length){aviso(`Hay ${pendientesDecision.length} fila${pendientesDecision.length===1?'':'s'} que requiere${pendientesDecision.length===1?'':'n'} una decisión antes de importar`,'bad');return;}
   if(!validos.length){aviso('No hay filas válidas para importar','bad');return;}
-  const descartados=rows.length-validos.length;
+  const descartados=rows.length-validos.length, costosAltos=validos.filter(p=>p._costoAlto);
+  const revisarCostos=!costosAltos.length?'':`<br><br><b>⚠️ Revisá el costo de ${costosAltos.length===1?'un producto':costosAltos.length+' productos'}.</b> Es 100 veces el precio de venta o más:<br>${costosAltos.slice(0,3).map(p=>`<b>${esc(p.nombre)}</b>: costo ${dineroImportacion(p._costoAlto.costo)}, precio ${dineroImportacion(p._costoAlto.precio)} (${textoVeces(p._costoAlto)})`).join('<br>')}${costosAltos.length>3?`<br>y ${costosAltos.length-3} más.`:''}<br>Si continuás, se guardan así.`;
   confirmar('Importar productos',
-    `Vas a importar <b>${validos.length}</b> filas válidas.${descartados?` <b>${descartados}</b> filas con conflicto o datos inválidos se van a saltear.`:''}<br><br>Las celdas vacías <b>no reemplazan</b> datos existentes; un cero escrito explícitamente sí se importa.`,
+    `Vas a importar <b>${validos.length}</b> filas válidas.${descartados?` <b>${descartados}</b> filas con conflicto o datos inválidos se van a saltear.`:''}<br><br>Las celdas vacías <b>no reemplazan</b> datos existentes; un cero escrito explícitamente sí se importa.${revisarCostos}`,
     ()=>{
       let nuevos=0,actualizados=0;
       validos.forEach(p=>{
@@ -7022,7 +7144,7 @@ function confirmarImportacion(ov){
         }
       });
       guardar(); cerrarModal(); render(); aviso(`Importados: ${nuevos} nuevos y ${actualizados} actualizados${descartados?` · ${descartados} omitidos`:''}`,'ok');
-    },'Importar','verde');
+    },costosAltos.length?'Continuar igualmente':'Importar','verde',costosAltos.length?{texto:'Revisar',hacer:()=>{document.body.appendChild(ov);impSoloCostos=true;pintarPreview(ov);$('#impPreview',ov).scrollIntoView({block:'start'});$('#impVerCostos',ov)?.focus({preventScroll:true});}}:null);
 }
 
 const MOTIVOS=['Rotura','Vencido','Diferencia de inventario','Consumo interno','Robo o faltante','Otro'];
