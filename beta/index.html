@@ -1258,7 +1258,7 @@ const MICOMERCIO_BUILD=Object.freeze({
   version:'6.0.0-f6-rc2',
   phase:'F6',
   packageRevision:116,
-  packageEdition:'2026-12-14-rev116-importar-excel-r2',
+  packageEdition:'2026-12-14-rev116-importar-excel-r3',
   baseBuild:'5.0.0-f5-rc2',
   projectionContract:'f5-projection-v1',
   configContract:'11-canonical+6-legacy-only',
@@ -6762,10 +6762,42 @@ function codigosDeFila(fila,cruda){
 }
 // Excel muestra 1500 como 1,500 y 1.25 como 1.250: leer ese texto cambia el importe. Se usa el número guardado en la celda.
 // 15 dígitos es la precisión de Excel: quita el ruido de las fórmulas (0.1+0.2) sin redondear el valor.
-function numerosDeFila(cruda){
-  const numeros={};
-  cruda.forEach((v,i)=>{if(typeof v==='number')numeros[i]=Number(v.toPrecision(15));else if(v instanceof Date)numeros[i]='fecha';});
-  return numeros;
+// Errores de fórmula, porcentajes y fechas no son un importe ni una cantidad: se marcan con su motivo.
+function numeroDeCelda(x){
+  if(x.t==='e') return {error:String(x.w||'#ERROR')};
+  if(x.t==='d') return {fecha:true};
+  if(x.t!=='n'||typeof x.v!=='number') return undefined;
+  const formato=String(x.z||'');
+  if(formato.includes('%')) return {porcentaje:String(x.w||'%').trim()};
+  if(formato&&XLSX.SSF.is_date(formato)) return {fecha:true}; // Excel guarda las fechas como un número de días.
+  return Number(x.v.toPrecision(15));
+}
+// Filas como texto, igual que siempre, más lo que hay guardado en cada celda y en qué fila de la planilla está.
+function leerHoja(hoja){
+  const filas=XLSX.utils.sheet_to_json(hoja,{header:1,blankrows:false,defval:'',raw:false});
+  if(!hoja?.['!ref']) return filas;
+  const {s,e}=XLSX.utils.decode_range(hoja['!ref']), porFila=new Map();
+  for(const k in hoja){
+    if(k[0]==='!') continue;
+    const x=hoja[k],{r,c}=XLSX.utils.decode_cell(k);
+    if(r<s.r||r>e.r||c<s.c||c>e.c) continue;
+    if(!porFila.has(r)) porFila.set(r,{celdas:[],conDatos:false});
+    const fila=porFila.get(r);fila.celdas.push([c-s.c,x]);
+    if(x.t!=='e'&&x.t!=='z'&&x.v!=null) fila.conDatos=true; // mismo criterio de la biblioteca para saltear filas vacías
+  }
+  const usadas=[...porFila].filter(([,fila])=>fila.conDatos).sort((a,b)=>a[0]-b[0]);
+  if(usadas.length!==filas.length) throw new Error('No pude leer bien las filas de la planilla. Guardala de nuevo como .xlsx e intentá otra vez.');
+  filas.forEach((f,i)=>{
+    const [r,{celdas}]=usadas[i],cruda=[];f.numeros={};
+    celdas.forEach(([c,x])=>{const n=numeroDeCelda(x);if(n!==undefined)f.numeros[c]=n;if(x.t==='n')cruda[c]=x.v;});
+    f.fila=r+1;f.columnaInicial=s.c;f.codigos=codigosDeFila(f,cruda);
+  });
+  return filas;
+}
+function celdaDe(f,k,fila){
+  let n=impMapa[k]+(f.columnaInicial||0)+1,letras='';
+  for(;n>0;n=Math.floor((n-1)/26)) letras=String.fromCharCode(65+(n-1)%26)+letras;
+  return letras+fila;
 }
 // Los códigos UPC tienen 12 dígitos y pueden empezar con cero. Si falta, se avisa y no se agrega.
 function faltaCeroInicial(codigo){
@@ -6780,7 +6812,9 @@ function celdaTexto(f,k){
 function celdaNumero(f,k){
   const i=impMapa[k];if(!(i>=0&&i<f.length)) return {blank:true,ok:true,value:null};
   const n=f.numeros?.[i]; // Solo en XLS y XLSX. En CSV y celdas de texto vale lo que está escrito.
-  return n==='fecha'?{blank:false,ok:false,value:null,fecha:true}:numImportacion(n??f[i]);
+  if(typeof n==='number') return numImportacion(n);
+  const t=String(f[i]??'').trim(), motivo=n||(/^#[^\d\s#]/.test(t)?{error:t}:t.includes('%')?{porcentaje:t}:null);
+  return motivo?{blank:false,ok:false,value:null,...motivo}:numImportacion(f[i]);
 }
  function parsearCSV(texto){
    let s=String(texto||'').replace(/^\ufeff/,'');
@@ -6860,23 +6894,17 @@ async function leerPlanilla(file,ov){
   try{
     if(file.size>MAX_IMPORT_BYTES) throw new Error('El archivo supera 15 MB. Dividilo en más de una planilla.');
     const esTexto=/\.(csv|tsv)$/i.test(file.name||'');
-    let filas,crudas=null;
-    if(esTexto) filas=parsearCSV(await file.text());
+    let filas;
+    if(esTexto){filas=parsearCSV(await file.text());filas.forEach((f,i)=>{f.fila=i+1;});}
     else{
       if(typeof XLSX==='undefined') throw new Error('No se pudo cargar el lector de Excel. Revisá los archivos del sistema.');
       const buf=await file.arrayBuffer();
       // raw: si el .xls es en realidad texto o HTML, no se convierte «1.500» en 1,5. No afecta a los Excel reales.
       const wb=XLSX.read(buf,{type:'array',raw:true,cellNF:true});
-      const hoja=wb.Sheets[wb.SheetNames[0]];
-      const lectura={header:1,blankrows:false,defval:''};
-      filas=XLSX.utils.sheet_to_json(hoja,{...lectura,raw:false});
-      // Excel guarda las fechas como un número de días: se marcan para no tomarlas como precio o stock.
-      for(const k in hoja){const x=hoja[k];if(k[0]!=='!'&&x.t==='n'&&x.z&&XLSX.SSF.is_date(String(x.z))){x.t='d';x.v=new Date(0);}}
-      crudas=XLSX.utils.sheet_to_json(hoja,{...lectura,raw:true});
+      filas=leerHoja(wb.Sheets[wb.SheetNames[0]]);
     }
     if(!filas||filas.length<2) throw new Error('La planilla no tiene datos suficientes (hace falta la fila de títulos y al menos un producto).');
     if(filas.length-1>MAX_IMPORT_FILAS) throw new Error(`La planilla tiene más de ${MAX_IMPORT_FILAS.toLocaleString('es-AR')} filas. Dividila en partes.`);
-    if(crudas) filas.forEach((f,i)=>{f.codigos=codigosDeFila(f,crudas[i]);f.numeros=numerosDeFila(crudas[i]);});
     impEncabezados=filas[0].map(h=>String(h||'').trim());
     impFilas=filas.slice(1).filter(f=>f.some(c=>String(c??'').trim()!==''));
     impMapa=detectarMapa(impEncabezados);
@@ -6923,7 +6951,7 @@ function filaAProducto(f,ix){
   if(/^\d{1,2}\/\d{1,2}\/\d{4}$/.test(venceTexto)){
     const [d,m,a]=venceTexto.split('/');vence=`${a}-${m.padStart(2,'0')}-${d.padStart(2,'0')}`;
   }
-  const p={_fila:ix+2,nombre,ean:celdaTexto(f,'ean'),rubro:celdaTexto(f,'rubro'),proveedor:celdaTexto(f,'proveedor'),unidad,vence,_unidadBlank:!unidadTexto,_venceBlank:!venceTexto,_errores:[]};
+  const p={_fila:f.fila??ix+2,nombre,ean:celdaTexto(f,'ean'),rubro:celdaTexto(f,'rubro'),proveedor:celdaTexto(f,'proveedor'),unidad,vence,_unidadBlank:!unidadTexto,_venceBlank:!venceTexto,_errores:[]};
   if(!nombre) p._errores.push('Falta el nombre');
   // Notación científica en texto: ya no están todos los dígitos y no se pueden adivinar.
   if(/^\d+(?:[.,]\d+E\+?|E\+)\d+$/i.test(p.ean)){p._codigoPerdido=true;p._errores.push(`La planilla redondeó el código (${p.ean}). Corregilo en el archivo, o subí el Excel original (.xlsx)`);}
@@ -6934,8 +6962,13 @@ function filaAProducto(f,ix){
   }
   ['costo','precio','stock','stockMin','stockDeseado'].forEach(k=>{
     const r=celdaNumero(f,k); p[k]=r.value; p['_'+k+'Blank']=r.blank;
-    if(!r.ok) p._errores.push(`${CAMPOS_IMPORT.find(c=>c.k===k).txt}: ${r.fecha?"la celda tiene una fecha, escribí el número":"número inválido"}`);
-    else if(!r.blank&&r.value<0) p._errores.push(`${CAMPOS_IMPORT.find(c=>c.k===k).txt}: no puede ser negativo`);
+    if(r.ok&&(r.blank||r.value>=0)) return;
+    const que=k==='precio'||k==='costo'?'el importe':'la cantidad';
+    p._errores.push(`${CAMPOS_IMPORT.find(c=>c.k===k).txt} (celda ${celdaDe(f,k,p._fila)}): ${
+      r.error?`la celda tiene un error de Excel (${r.error}). Corregí la fórmula o escribí el número`
+      :r.porcentaje?`la celda tiene un porcentaje (${r.porcentaje}). Escribí ${que} en formato Número`
+      :r.fecha?'la celda tiene una fecha. Escribí el número en formato Número'
+      :!r.ok?'número inválido':'no puede ser negativo'}`);
   });
   return p;
 }
@@ -6970,7 +7003,7 @@ function analizarImportacion(){
       if(porEan){
         // Con EAN existente, el EAN es la identidad autoritativa. El nombre puede incluso estar cambiando.
         p._existente=porEan;
-      } else if(porNombre.length){
+      } else if(porNombre.length&&!p._errores.length){ // una fila que ya no se puede importar no pide decisiones
         // EAN nuevo + nombre existente es ambiguo: nunca modificar silenciosamente un producto por nombre.
         p._requiereDecision=true;
         p._coincidenciasNombre=porNombre;

@@ -47,9 +47,17 @@ async function main(width){
     for(const [tipo,ext] of [['biff8','xls'],['xlsx','xlsx']]){
       await abrir('precios.'+ext,XLSX.write(wb,{type:'buffer',bookType:tipo}));assert.deepEqual((await importes()).slice(0,2),[['—','$1.500,00','1,25'],['$1.200,00','$1.250.000,00','0,25']],ext);
       await p.selectOption('#imp_precio',{label:'Lista 2'});assert.deepEqual((await importes()).slice(0,2),[['—','$1.800,00','1,25'],['$1.200,00','$2.345,678','0,25']],ext);
-      f=await filas();assert.match(f[2][1],/Stock: la celda tiene una fecha/);assert.equal((await importes())[2][2],'—','una celda inválida no se muestra como cero');assert.equal(f[2][2],'No se importa');await p.locator('#impPreview').scrollIntoViewIfNeeded();await capture('3-importes-'+ext);await importar();
+      f=await filas();assert.match(f[2][1],/Stock \(celda F4\): la celda tiene una fecha/);assert.equal((await importes())[2][2],'—','una celda inválida no se muestra como cero');assert.equal(f[2][2],'No se importa');await p.locator('#impPreview').scrollIntoViewIfNeeded();await capture('3-importes-'+ext);await importar();
       assert.deepEqual(await p.evaluate(()=>db.productos.map(x=>[x.nombre,x.precio,x.costo,x.stockMin,x.stockDeseado,x.stock])),[['Queso Prueba',1800,800,0,3.5,1.25],['Jamón Prueba',2345.678,1200,0.5,12.75,0.25]],ext);
     }
+    // Errores de Excel y porcentajes: se indica la celda, y la fila sana se importa aunque haya otra con nombre ambiguo.
+    const we=XLSX.utils.aoa_to_sheet([['Nombre','Código de barras','Precio de venta','Precio de costo','Stock'],['Queso Prueba','999',1500,100,1],['Jamón Prueba','7790895004004',0.25,100,1],[],['Dulce Prueba','7790895006008',990,610,4]]);
+    we.D2={t:'e',v:0x2A};we.C3.z='0%';const wbe=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wbe,we,'Hoja1');const antes=await p.evaluate(()=>JSON.stringify([db.productos,db.movs.length]));
+    await abrir('errores.xlsx',XLSX.write(wbe,{type:'buffer',bookType:'xlsx'}));f=await filas();
+    assert.match(f[0][1],/Precio de costo \(celda D2\): la celda tiene un error de Excel \(#N\/A\)/);assert.match(f[1][1],/Precio de venta \(celda C3\): la celda tiene un porcentaje \(25%\)/);assert.deepEqual(f.map(x=>x[2]),['No se importa','No se importa','Nuevo']);
+    assert.deepEqual(await importes(),[['—','$1.500,00','1'],['$100,00','—','1'],['$610,00','$990,00','4']]);assert.deepEqual(await p.locator('#impPreview [data-label="Fila"]').allInnerTexts(),['2','3','5']);
+    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth-innerWidth)<=0);await p.locator('#impPreview').scrollIntoViewIfNeeded();await capture('4-errores');await importar();
+    assert.deepEqual(await p.evaluate(()=>db.productos.slice(-1).map(x=>[x.nombre,x.precio,x.costo,x.stock])),[['Dulce Prueba',990,610,4]]);assert.equal(await p.evaluate(()=>JSON.stringify([db.productos.slice(0,-1),db.movs.length-1])),antes,'las filas frenadas no cambian nada');
     // Texto con extensión .xls: vale lo escrito, 1.500 son mil quinientos.
     await abrir('sistema.xls',Buffer.from('Nombre\tPrecio de venta\tStock\r\nPan Prueba\t1.500\t1,25\r\n'));assert.deepEqual((await importes())[0],['—','$1.500,00','1,25']);await cerrar();
     assert.deepEqual(h.errors.filter(x=>x.startsWith('pageerror:')),[]);console.log('Importación aprobada a '+width+' px');
