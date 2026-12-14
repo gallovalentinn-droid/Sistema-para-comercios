@@ -8,7 +8,7 @@ const N=7790895000997,S=String(N);
 function app(productos=[]){
   const avisos=[],bajados=[],label={innerHTML:'',style:{}};
   const c=vm.createContext({normalizarTexto:v=>String(v??'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,''),db:{productos},$:()=>label,document:{body:{contains:()=>false},createElement:()=>({click(){}})},pintarImportacion(){},aviso:t=>avisos.push(t),console:{error(){}},
-    XLSX:{read:XLSX.read,utils:XLSX.utils,writeFile:(wb,nombre)=>bajados.push({wb,nombre})},Blob:class{constructor(p){bajados.push({csv:p.join('')});}},URL:{createObjectURL:()=>'',revokeObjectURL(){}}});
+    XLSX:{read:XLSX.read,utils:XLSX.utils,SSF:XLSX.SSF,writeFile:(wb,nombre)=>bajados.push({wb,nombre})},Blob:class{constructor(p){bajados.push({csv:p.join('')});}},URL:{createObjectURL:()=>'',revokeObjectURL(){}}});
   vm.runInContext(CODIGO,c);const ver=e=>vm.runInContext(e,c);
   return {avisos,bajados,ver,plantilla:()=>ver('descargarPlantilla()'),
     async abrir(nombre,datos){await c.leerPlanilla({name:nombre,size:datos.length,text:async()=>String(datos),arrayBuffer:async()=>datos},{});assert.deepEqual(avisos,[]);return ver('analizarImportacion()');},
@@ -76,4 +76,40 @@ test('avisa si puede faltar un cero adelante, sin cambiar el código',()=>{
   const f=app().ver('faltaCeroInicial');
   for(const c of ['12345678905','1234567895'])assert.equal(f(c),control(c.padStart(12,'0')),c);assert.equal(f('12345678905'),true);
   for(const c of ['',S,'0'+S,'012345678905','12345670','225','ART12345678','12345678901'])assert.equal(f(c),false,c);
+});
+
+// REV116 r2: en XLS y XLSX, los importes y las cantidades salen del número guardado en la celda, no del texto con formato.
+const CAMPOS=['costo','precio','stock','stockMin','stockDeseado'],TN=['Nombre','Código de barras','Precio de costo','Precio de venta','Stock','Stock mínimo','Stock deseado'];
+const leer=async(celda,tipo='xlsx')=>(await app().abrir(tipo==='biff8'?'a.xls':'a.xlsx',libro([TN,['Queso',N,celda,celda,celda,celda,celda]],tipo)))[0];
+const iguales=(p,esperado,m)=>{assert.deepEqual(CAMPOS.map(k=>p[k]),CAMPOS.map(()=>esperado),m);assert.deepEqual([...p._errores],[],m);};
+test('números de Excel: el formato de la celda no cambia el valor',async()=>{
+  const formatos=['General','0','#,##0','#,##0.00','0.000','"$"\\ #,##0','[$$-2C0A]\\ #,##0','[$$-es-AR] #,##0.00','_-"$"* #,##0_-;-"$"* #,##0_-;_-"$"* "-"??_-;_-@_-','[Red]#,##0','0.000" kg"','#,##0\\ \\k\\g'];
+  for(const tipo of ['xlsx','biff8'])for(const z of formatos)for(const v of [1500,1250000,1.25,0.25,3.5,900.5,0])iguales(await leer([v,z],tipo),v,[tipo,z,v].join(' '));
+});
+test('números de Excel: cero explícito, celda vacía y cero que el formato muestra como guion',async()=>{
+  for(const celda of [0,[0,'#,##0'],[0,'#,##0;-#,##0;"-"'],'0'])iguales(await leer(celda),0,JSON.stringify(celda));
+  const [p]=await app().abrir('a.xlsx',libro([TN,['Queso',N,'',1500,'','','']]));assert.deepEqual(CAMPOS.map(k=>[p[k],p['_'+k+'Blank']]),[[null,true],[1500,false],[null,true],[null,true],[null,true]]);
+});
+test('números de Excel: no queda ruido de las fórmulas y un negativo contable se frena',async()=>{
+  iguales(await leer(0.1+0.2),0.3);iguales(await leer([1234.5678,'#,##0.00']),1234.5678);
+  const p=await leer([-1500,'#,##0;(#,##0)']);assert.equal(p._errores.length,5);assert.match(p._errores[0],/no puede ser negativo/);
+});
+test('una fecha en una columna de números no se importa y se explica',async()=>{
+  for(const z of ['dd/mm/yyyy','d-mmm','m/d/yy'])for(const tipo of ['xlsx','biff8']){const p=await leer([46145,z],tipo);assert.equal(p._errores.length,5);for(const e of p._errores)assert.match(e,/tiene una fecha/);}
+});
+test('texto y CSV se interpretan igual que antes',async()=>{
+  const casos=[['1.500',1500],['1500',1500],['1.500,50',1500.5],['$ 1.500',1500],['1,25',1.25],['0,250',0.25],['1.250',1250],['900.5',900.5]];
+  for(const [t,v] of casos){
+    iguales(await leer([t,'@']),v,'texto '+t);const fila=sep=>TN.join(sep)+'\r\n'+['Queso',S,t,t,t,t,t].join(sep)+'\r\n';
+    iguales((await app().abrir('a.csv',fila(';')))[0],v,'csv '+t);
+    // Muchos sistemas exportan texto o HTML con extensión .xls: no hay números guardados, vale lo que está escrito.
+    iguales((await app().abrir('a.xls',Buffer.from(fila('\t'))))[0],v,'texto .xls '+t);
+    const html='<html><table>'+[TN,['Queso','0'+S,t,t,t,t,t]].map(f=>'<tr>'+f.map(x=>`<td>${x}</td>`).join('')+'</tr>').join('')+'</table></html>',[p]=await app().abrir('a.xls',Buffer.from(html.replace(/[^\x00-\x7f]/g,c=>`&#${c.charCodeAt(0)};`)));
+    iguales(p,v,'html .xls '+t);assert.equal(p.ean,'0'+S);
+  }
+});
+test('al reasignar columnas, cada campo usa el número de la columna elegida',async()=>{
+  const a=app();let [p]=await a.abrir('a.xlsx',libro([['Nombre','Código de barras','Precio de venta','Lista 2','Depósito'],['Queso',N,[1500,'#,##0'],[1800,'#,##0'],[1.25,'0.000']]]));
+  assert.equal(p.precio,1500);[p]=a.mapear('precio',3);assert.equal(p.precio,1800);[p]=a.mapear('costo',2);assert.deepEqual([p.precio,p.costo],[1800,1500]);
+  for(const k of ['stock','stockMin','stockDeseado']){[p]=a.mapear(k,4);assert.equal(p[k],1.25,k);}assert.equal(p.ean,S);
 });
