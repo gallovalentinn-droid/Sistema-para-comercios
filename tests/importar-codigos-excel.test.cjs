@@ -145,3 +145,46 @@ test('una fila con un número inválido no pide decisiones ni traba la importaci
   assert.equal(r[0]._requiereDecision,false);assert.equal(r[0]._errores.length,1);assert.equal(r[1]._errores.length,0);
   const b=app([{id:'q',nombre:'Queso',ean:'99'}]),s=await b.abrir('a.xlsx',conCeldas([TN,['Queso','1',100,1500,2,1,3]],{}));assert.equal(s[0]._requiereDecision,true,'una fila sana sí la pide');
 });
+// REV116 r4: aviso cuando el costo que queda guardado es 100 veces el precio de venta o más. No frena ni corrige.
+const TC=['Nombre','Código de barras','Precio de costo','Precio de venta','Stock'],avisados=r=>[...r].filter(p=>p._costoAlto).map(p=>p._fila);
+const csvCostos=filas=>[TC,...filas].map(f=>f.join(';')).join('\r\n')+'\r\n';
+test('aviso de costo: límites de 99,99, 100 y 101 veces, sin errores de redondeo',async()=>{
+  for(const [costo,precio,avisa] of [[9999,100,false],[10000,100,true],[10100,100,true],[99.99,1,false],[110,1.1,true],[109.99,1.1,false],[6.9,0.069,true],[912375,1500,true],[900,1500,false]]){
+    const [p]=await app().abrir('a.xlsx',libro([TC,['Queso','1',costo,precio,1]]));assert.equal(!!p._costoAlto,avisa,costo+' / '+precio);
+    assert.deepEqual([p.costo,p.precio,p._errores.length],[costo,precio,0],'no cambia importes ni frena la fila');
+  }
+  // Sin el redondeo, estas divisiones exactas dan 99,99999999999999 y no avisarían.
+  const a=app();for(let c=1;c<=20000;c++)assert.ok(a.ver(`vecesCosto(${c},${c/100})`)>=100,String(c));
+});
+test('aviso de costo: precio cero, campos vacíos y filas que no se importan no avisan',async()=>{
+  for(const fila of [['Queso','1',912375,0,1],['Queso','1','',1500,1],['Queso','1',0,1500,1],['Queso','1',912375,'',1],['Queso','1',912375,1500,-1],['','1',912375,1500,1]])assert.deepEqual(avisados(await app().abrir('a.xlsx',libro([TC,fila]))),[],JSON.stringify(fila));
+});
+test('aviso de costo: funciona en XLSX, XLS, CSV, TSV y texto o HTML con extensión .xls',async()=>{
+  const filas=[['Queso','1','912.375','1.500','1'],['Pan','2','912,375','1.500','1']],tsv=[TC,...filas].map(f=>f.join('\t')).join('\r\n');
+  const html='<html><table>'+[TC,...filas].map(f=>'<tr>'+f.map(x=>`<td>${x}</td>`).join('')+'</tr>').join('')+'</table></html>';
+  for(const [n,d] of [['a.csv',csvCostos(filas)],['a.tsv',tsv],['a.xls',Buffer.from(tsv,'latin1')],['a.xls',Buffer.from(html)],['a.xlsx',libro([TC,...filas])],['a.xls',libro([TC,...filas],'biff8')],['a.xlsx',libro([TC,['Queso','1',912375,1500,1],['Pan','2',912.375,1500,1]])]]){
+    const r=await app().abrir(n,d);assert.deepEqual(avisados(r),[2],n);assert.deepEqual([r[0]._costoAlto.costo,r[0]._costoAlto.precio,Math.floor(r[0]._costoAlto.veces)],[912375,1500,608]);
+  }
+});
+test('aviso de costo: en una actualización se comparan los valores que van a quedar, también los que se conservan',async()=>{
+  const prueba=async(guardado,fila)=>{const r=await app([{id:'q',nombre:'Queso',ean:'1',...guardado}]).abrir('a.xlsx',libro([TC,['Queso','1',...fila]]));assert.equal(r[0]._existente.id,'q');return r[0]._costoAlto;};
+  assert.equal(await prueba({costo:912375,precio:1500},[900,1500,1]),null,'la planilla corrige el costo');
+  assert.equal(await prueba({costo:900,precio:15},['',1500,1]),null);
+  assert.ok(await prueba({costo:900,precio:1500},[912375,'',1]),'costo nuevo contra el precio guardado');
+  const a=await prueba({costo:150000,precio:150000},['',1500,1]);assert.deepEqual([a.costo,a.precio,a.veces],[150000,1500,100],'precio nuevo contra el costo guardado');
+  assert.ok(await prueba({costo:912375,precio:1500},['','',5]),'ya estaba mal y la planilla solo trae stock');
+  assert.equal(await prueba({costo:912375,precio:1500},['',0,5]),null,'precio cero escrito');
+  // Los valores guardados pueden venir como texto o faltar en datos viejos.
+  assert.ok(await prueba({costo:'912375',precio:'1500'},['','',5]));assert.equal(await prueba({},['','',5]),null);
+});
+test('aviso de costo: si dos filas actualizan el mismo producto vale el resultado final',async()=>{
+  const p=()=>[{id:'q',nombre:'Queso',ean:'1',costo:900,precio:1500}],leerDos=async(a,b)=>avisados(await app(p()).abrir('a.xlsx',libro([TC,['Queso barra','1',...a],['Queso','',...b]])));
+  assert.deepEqual(await leerDos([912375,'',1],[900,'',1]),[],'la segunda fila lo deja bien');
+  assert.deepEqual(await leerDos([912375,'',1],['',1500,1]),[3],'queda mal y se avisa una sola vez');
+});
+test('aviso de costo: se recalcula al reasignar columnas y al elegir qué producto actualizar',async()=>{
+  const a=app();let r=await a.abrir('a.xlsx',libro([['Nombre','Código de barras','Precio de costo','Precio de venta','Costo unitario'],['Queso','1',912375,1500,900]]));
+  assert.deepEqual(avisados(r),[2]);assert.deepEqual(avisados(a.mapear('costo',4)),[]);assert.deepEqual(avisados(a.mapear('costo',2)),[2]);assert.deepEqual(avisados(a.mapear('rubro',3)),[],'sin columna de precio la fila nueva no se importa');
+  const b=app([{id:'q',nombre:'Queso',ean:'9',costo:912375,precio:1500}]);r=await b.abrir('a.xlsx',libro([TC,['Queso','1','',1500,1]]));assert.deepEqual(avisados(r),[],'falta decidir');
+  assert.deepEqual(avisados(b.ver("impResoluciones[2]='actualizar:q';analizarImportacion()")),[2]);assert.deepEqual(avisados(b.ver("impResoluciones[2]='nuevo';analizarImportacion()")),[]);
+});
