@@ -67,6 +67,7 @@ El importador leía los números con el formato de la celda. Excel entrega 1500 
 - **Las demás filas continúan.** Una fila con un número inválido y un nombre ambiguo trababa toda la importación, porque pedía una decisión que no la arreglaba. Ya no la pide.
 - **Cero, vacío y error** siguen siendo tres casos distintos: se importa, no pisa datos y no se importa.
 - **Fuera de alcance:** un error de Excel en la columna del código o del nombre se sigue leyendo como vacío.
+
 ## Verificado localmente
 
 - `tests/importar-codigos-excel.test.cjs`: 22 pruebas: 11 de r1, 6 de r2 y 5 de r3. Las de r2 y r3 fallaban antes de cada corrección.
@@ -85,6 +86,7 @@ node tests/browser-importar-codigos-excel.cjs
 ```
 
 **No probado:** archivos de comercios reales, Excel de escritorio, lector físico ni la beta pública.
+
 ## Para la integración
 
 - **REV115:** una fusión de prueba solo choca en la identidad de build, el manifiesto y sus pruebas. El código del importador y el del lector se unen solos. REV114 no se comprobó. El número 116 se puede cambiar según el orden de publicación.
