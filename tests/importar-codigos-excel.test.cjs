@@ -103,8 +103,8 @@ test('texto y CSV se interpretan igual que antes',async()=>{
     iguales(await leer([t,'@']),v,'texto '+t);const fila=sep=>TN.join(sep)+'\r\n'+['Queso',S,t,t,t,t,t].join(sep)+'\r\n';
     iguales((await app().abrir('a.csv',fila(';')))[0],v,'csv '+t);
     // Muchos sistemas exportan texto o HTML con extensión .xls: no hay números guardados, vale lo que está escrito.
-    iguales((await app().abrir('a.xls',Buffer.from(fila('\t'))))[0],v,'texto .xls '+t);
-    const html='<html><table>'+[TN,['Queso','0'+S,t,t,t,t,t]].map(f=>'<tr>'+f.map(x=>`<td>${x}</td>`).join('')+'</tr>').join('')+'</table></html>',[p]=await app().abrir('a.xls',Buffer.from(html.replace(/[^\x00-\x7f]/g,c=>`&#${c.charCodeAt(0)};`)));
+    iguales((await app().abrir('a.xls',Buffer.from(fila('\t'),'latin1')))[0],v,'texto .xls '+t);
+    const html='<html><table>'+[TN,['Queso','0'+S,t,t,t,t,t]].map(f=>'<tr>'+f.map(x=>`<td>${x}</td>`).join('')+'</tr>').join('')+'</table></html>',[p]=await app().abrir('a.xls',Buffer.from(html));
     iguales(p,v,'html .xls '+t);assert.equal(p.ean,'0'+S);
   }
 });

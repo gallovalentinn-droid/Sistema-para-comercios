@@ -38,6 +38,20 @@ async function main(width){
     // Plantilla: se descarga, se abre de nuevo y sus códigos llegan enteros.
     await p.evaluate(()=>panelImportar());const [bajada]=await Promise.all([p.waitForEvent('download'),p.click('#impPlantilla')]);assert.equal(bajada.suggestedFilename(),'plantilla-productos.xlsx');
     const datos=fs.readFileSync(await bajada.path());await cerrar();await abrir('plantilla-productos.xlsx',datos);f=await filas();assert.equal(f.length,2);for(const x of f){assert.match(x[0],/^\d{13}$/);}assert.match(await p.locator('#impCuerpo').innerText(),/2 filas leídas/);await cerrar();
+    // Importes y cantidades: formato de miles, columna reasignada, producto existente, celda vacía, cero y fecha.
+    await p.evaluate(async()=>{db.productos=[{id:'q',nombre:'Queso Prueba',ean:'7790895003007',precio:10,costo:800,stock:9,stockBase:9,stockMin:2,stockDeseado:7,unidad:'kg',rubro:''}];db.movs=[];await guardar();render();});
+    const ws=XLSX.utils.aoa_to_sheet([['Nombre','Código de barras','Precio de venta','Lista 2','Precio de costo','Stock','Stock mínimo','Stock deseado','Unidad'],['Queso Prueba','7790895003007',1500,1800,'',1.25,0,3.5,'kg'],['Jamón Prueba','7790895004004',1250000,2345.678,1200,0.25,0.5,12.75,'kg'],['Salame Prueba','7790895005001',900,950,700,46145,1,2,'kg']]);
+    for(const c of ['C2','D2','C3','D3','E3'])ws[c].z='"$"\\ #,##0';for(const c of ['F2','G2','H2','F3','G3','H3'])ws[c].z='0.000';ws.F4.z='d-mmm';
+    const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,'Hoja1');
+    const importes=()=>p.locator('#impPreview tbody tr').evaluateAll(l=>l.map(r=>['Costo','Venta','Stock'].map(k=>r.querySelector(`[data-label="${k}"]`).innerText.trim())));
+    for(const [tipo,ext] of [['biff8','xls'],['xlsx','xlsx']]){
+      await abrir('precios.'+ext,XLSX.write(wb,{type:'buffer',bookType:tipo}));assert.deepEqual((await importes()).slice(0,2),[['—','$1.500,00','1,25'],['$1.200,00','$1.250.000,00','0,25']],ext);
+      await p.selectOption('#imp_precio',{label:'Lista 2'});assert.deepEqual((await importes()).slice(0,2),[['—','$1.800,00','1,25'],['$1.200,00','$2.345,678','0,25']],ext);
+      f=await filas();assert.match(f[2][1],/Stock: la celda tiene una fecha/);assert.equal((await importes())[2][2],'—','una celda inválida no se muestra como cero');assert.equal(f[2][2],'No se importa');await p.locator('#impPreview').scrollIntoViewIfNeeded();await capture('3-importes-'+ext);await importar();
+      assert.deepEqual(await p.evaluate(()=>db.productos.map(x=>[x.nombre,x.precio,x.costo,x.stockMin,x.stockDeseado,x.stock])),[['Queso Prueba',1800,800,0,3.5,1.25],['Jamón Prueba',2345.678,1200,0.5,12.75,0.25]],ext);
+    }
+    // Texto con extensión .xls: vale lo escrito, 1.500 son mil quinientos.
+    await abrir('sistema.xls',Buffer.from('Nombre\tPrecio de venta\tStock\r\nPan Prueba\t1.500\t1,25\r\n'));assert.deepEqual((await importes())[0],['—','$1.500,00','1,25']);await cerrar();
     assert.deepEqual(h.errors.filter(x=>x.startsWith('pageerror:')),[]);console.log('Importación aprobada a '+width+' px');
   }catch(e){await capture('fallo').catch(()=>{});throw e;}finally{await h.close();}
 }

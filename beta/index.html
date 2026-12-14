@@ -1258,7 +1258,7 @@ const MICOMERCIO_BUILD=Object.freeze({
   version:'6.0.0-f6-rc2',
   phase:'F6',
   packageRevision:116,
-  packageEdition:'2026-12-13-rev116-importar-codigos-excel-r1',
+  packageEdition:'2026-12-14-rev116-importar-excel-r2',
   baseBuild:'5.0.0-f5-rc2',
   projectionContract:'f5-projection-v1',
   configContract:'11-canonical+6-legacy-only',
@@ -6760,6 +6760,13 @@ function codigosDeFila(fila,cruda){
   cruda.forEach((v,i)=>{if(typeof v==='number'){const t=String(fila[i]??'').trim(),c=codigoDeNumero(t,v);if(c!==t)codigos[i]=c;}});
   return codigos;
 }
+// Excel muestra 1500 como 1,500 y 1.25 como 1.250: leer ese texto cambia el importe. Se usa el número guardado en la celda.
+// 15 dígitos es la precisión de Excel: quita el ruido de las fórmulas (0.1+0.2) sin redondear el valor.
+function numerosDeFila(cruda){
+  const numeros={};
+  cruda.forEach((v,i)=>{if(typeof v==='number')numeros[i]=Number(v.toPrecision(15));else if(v instanceof Date)numeros[i]='fecha';});
+  return numeros;
+}
 // Los códigos UPC tienen 12 dígitos y pueden empezar con cero. Si falta, se avisa y no se agrega.
 function faltaCeroInicial(codigo){
   if(!/^\d{9,11}$/.test(codigo)) return false;
@@ -6770,7 +6777,11 @@ function celdaTexto(f,k){
   const t=String((k==='ean'?f.codigos?.[i]:null)??f[i]??'').trim();
   return k==='ean'?t.replace(/^(\d{8,14})[.,]0{1,2}$/,'$1'):t;
 }
-function celdaNumero(f,k){const i=impMapa[k];return i>=0&&i<f.length?numImportacion(f[i]):{blank:true,ok:true,value:null};}
+function celdaNumero(f,k){
+  const i=impMapa[k];if(!(i>=0&&i<f.length)) return {blank:true,ok:true,value:null};
+  const n=f.numeros?.[i]; // Solo en XLS y XLSX. En CSV y celdas de texto vale lo que está escrito.
+  return n==='fecha'?{blank:false,ok:false,value:null,fecha:true}:numImportacion(n??f[i]);
+}
  function parsearCSV(texto){
    let s=String(texto||'').replace(/^\ufeff/,'');
    let separadorExplicito='';
@@ -6854,15 +6865,18 @@ async function leerPlanilla(file,ov){
     else{
       if(typeof XLSX==='undefined') throw new Error('No se pudo cargar el lector de Excel. Revisá los archivos del sistema.');
       const buf=await file.arrayBuffer();
-      const wb=XLSX.read(buf,{type:'array'});
+      // raw: si el .xls es en realidad texto o HTML, no se convierte «1.500» en 1,5. No afecta a los Excel reales.
+      const wb=XLSX.read(buf,{type:'array',raw:true,cellNF:true});
       const hoja=wb.Sheets[wb.SheetNames[0]];
       const lectura={header:1,blankrows:false,defval:''};
       filas=XLSX.utils.sheet_to_json(hoja,{...lectura,raw:false});
+      // Excel guarda las fechas como un número de días: se marcan para no tomarlas como precio o stock.
+      for(const k in hoja){const x=hoja[k];if(k[0]!=='!'&&x.t==='n'&&x.z&&XLSX.SSF.is_date(String(x.z))){x.t='d';x.v=new Date(0);}}
       crudas=XLSX.utils.sheet_to_json(hoja,{...lectura,raw:true});
     }
     if(!filas||filas.length<2) throw new Error('La planilla no tiene datos suficientes (hace falta la fila de títulos y al menos un producto).');
     if(filas.length-1>MAX_IMPORT_FILAS) throw new Error(`La planilla tiene más de ${MAX_IMPORT_FILAS.toLocaleString('es-AR')} filas. Dividila en partes.`);
-    if(crudas) filas.forEach((f,i)=>{f.codigos=codigosDeFila(f,crudas[i]);});
+    if(crudas) filas.forEach((f,i)=>{f.codigos=codigosDeFila(f,crudas[i]);f.numeros=numerosDeFila(crudas[i]);});
     impEncabezados=filas[0].map(h=>String(h||'').trim());
     impFilas=filas.slice(1).filter(f=>f.some(c=>String(c??'').trim()!==''));
     impMapa=detectarMapa(impEncabezados);
@@ -6920,7 +6934,7 @@ function filaAProducto(f,ix){
   }
   ['costo','precio','stock','stockMin','stockDeseado'].forEach(k=>{
     const r=celdaNumero(f,k); p[k]=r.value; p['_'+k+'Blank']=r.blank;
-    if(!r.ok) p._errores.push(`${CAMPOS_IMPORT.find(c=>c.k===k).txt}: número inválido`);
+    if(!r.ok) p._errores.push(`${CAMPOS_IMPORT.find(c=>c.k===k).txt}: ${r.fecha?"la celda tiene una fecha, escribí el número":"número inválido"}`);
     else if(!r.blank&&r.value<0) p._errores.push(`${CAMPOS_IMPORT.find(c=>c.k===k).txt}: no puede ser negativo`);
   });
   return p;
@@ -7002,15 +7016,17 @@ function pintarPreview(ov){
   const revisarFuera=rows.filter(p=>!visibles.has(p._fila)&&(p._requiereDecision||p._errores.length||faltaCero(p)));
   const muestra=[...primeras,...revisarFuera];
   const ocultasSinProblema=Math.max(0,rows.length-muestra.length);
+  // Se muestra el valor que se va a guardar, sin redondearlo.
+  const exacto=new Intl.NumberFormat('es-AR',{maximumFractionDigits:15,useGrouping:false}), centavos=new Intl.NumberFormat('es-AR',{minimumFractionDigits:2,maximumFractionDigits:15}), dinero=n=>'$'+centavos.format(n);
 
   cont.innerHTML=!rows.length?`<div class="empty"><b>No hay filas para importar</b>Revisá la planilla.</div>`:`<table class="mtable"><thead><tr><th>Fila</th><th>Producto</th><th>Código</th><th class="r">Costo</th><th class="r">Venta</th><th class="r">Stock</th><th>Qué pasa</th></tr></thead><tbody>
     ${muestra.map(p=>`<tr>
       <td data-label="Fila" class="num">${p._fila}</td>
       <td data-label="Producto"><b>${esc(p.nombre||'—')}</b>${p.unidad==='kg'?' <span class="pill info">kg</span>':''}${p.vence?`<br><span class="mt">Vence ${esc(p.vence)}</span>`:''}${p._errores.length?`<br><span style="font-size:12px;color:var(--rojo)">${esc(p._errores.join(' · '))}</span>`:''}${faltaCero(p)?'<br><span class="mt">Puede faltar un cero adelante del código. Comparalo con el envase.</span>':''}</td>
       <td data-label="Código" class="num" style="font-size:12.5px;color:var(--muted)">${esc(p.ean||'—')}</td>
-      <td data-label="Costo" class="r num">${p._costoBlank?'—':$m(p.costo)}</td>
-      <td data-label="Venta" class="r num">${p._precioBlank?'—':$m(p.precio)}</td>
-      <td data-label="Stock" class="r num">${p._stockBlank?'—':p.stock}</td>
+      <td data-label="Costo" class="r num">${p.costo==null?'—':dinero(p.costo)}</td>
+      <td data-label="Venta" class="r num">${p.precio==null?'—':dinero(p.precio)}</td>
+      <td data-label="Stock" class="r num">${p.stock==null?'—':exacto.format(p.stock)}</td>
       <td data-label="Qué pasa">${p._requiereDecision?`<select class="inp" data-imp-resolve="${p._fila}" style="min-width:210px;padding:7px 9px;min-height:36px;font-size:13px">
         <option value="" ${!impResoluciones[p._fila]?'selected':''}>Elegí qué hacer</option>
         <option value="nuevo" ${impResoluciones[p._fila]==='nuevo'?'selected':''}>Crear producto nuevo</option>
