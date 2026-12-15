@@ -153,3 +153,45 @@ test('si quedan registros locales faltantes tras el catch-up, repite el pull una
   assert.deepEqual(calls, ['maestros', 'operaciones', 'revisar', 'maestros', 'operaciones']);
   assert.equal(state.recuperacionPendiente, false);
 });
+
+function liveRecoveryHarness() {
+  const outbox=Array.from({length:135},(_,i)=>({operationId:`pending-${i}`,estado:'esperando_excepcion_v4',payload:{id:i}}));
+  const state={recuperacionPendiente:false,cursores:{productos:{ts:'2026-12-13T13:55:00Z',id:'last'}}};
+  let checks=0,failCheck=false;
+  const context={db:{productos:[{id:'initial'}]},sb:{},sesion:{user:{id:'u'}},enLinea:true,
+    f3Estado:{comercioId:'c'},f3Activo:()=>true,f32EstadoPull:()=>state,f32bEstado:()=>state,
+    f5RefrescarProyeccion:async()=>({manifest:{id:'m'},coverage:{}}),
+    f32bDrenarMaestrosAntesOperaciones:async()=>{if(state.recuperacionPendiente)context.db.productos=Array.from({length:878},(_,i)=>({id:`remote-${i}`}));return {};},
+    f32bDrenarOperacionesCompleto:async()=>({aplicados:0,borrados:0}),
+    f32RecuperarCursoresSiFaltanDatos:async()=>{checks++;if(failCheck)throw Error('temporary count failure');if(!context.db.productos.length){state.recuperacionPendiente=true;return true;}return false;},
+    f32PersistirFinalizacion:async()=>{},render:()=>{},console:{warn(){}},outbox};
+  vm.createContext(context);
+  vm.runInContext(`let f32RevisionLocalInicialScope='';let f32RecuperacionReplay=false;\n${functionSource('f32PullV4')}\nthis.pull=f32PullV4;`,context);
+  return {context,get checks(){return checks;},set failCheck(value){failCheck=value;}};
+}
+
+test('recupera el catálogo vaciado después del primer pull sin tocar 135 operaciones en revisión',async()=>{
+  const h=liveRecoveryHarness(),before=JSON.stringify(h.context.outbox);
+  await h.context.pull();
+  h.context.db.productos=[];
+  await h.context.pull();
+  assert.equal(h.context.db.productos.length,878);
+  assert.equal(JSON.stringify(h.context.outbox),before);
+});
+
+test('una revisión fallida se vuelve a intentar, sin marcar el catálogo como comprobado',async()=>{
+  const h=liveRecoveryHarness();h.context.db.productos=[];h.failCheck=true;
+  await h.context.pull();h.failCheck=false;
+  await h.context.pull();
+  assert.equal(h.context.db.productos.length,878);
+  assert.equal(h.checks,2);
+});
+
+test('un catálogo realmente vacío no repite el recuento en cada ciclo',async()=>{
+  const h=liveRecoveryHarness();h.context.db.productos=[];
+  h.context.f32RecuperarCursoresSiFaltanDatos=async()=>false;
+  let checks=0;const count=h.context.f32RecuperarCursoresSiFaltanDatos;
+  h.context.f32RecuperarCursoresSiFaltanDatos=async()=>{checks++;return count();};
+  await h.context.pull();await h.context.pull();await h.context.pull();
+  assert.equal(checks,1);
+});
