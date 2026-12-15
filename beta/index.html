@@ -1257,8 +1257,8 @@ body:has(.ov.reader-v2) #mcLectorLaboratorio{display:none!important}
 const MICOMERCIO_BUILD=Object.freeze({
   version:'6.0.0-f6-rc2',
   phase:'F6',
-  packageRevision:113,
-  packageEdition:'2026-12-09-rev113-lector-pantallas-bajas-r1',
+  packageRevision:117,
+  packageEdition:'2026-12-14-rev117-recuperacion-catalogo-r1',
   baseBuild:'5.0.0-f5-rc2',
   projectionContract:'f5-projection-v1',
   configContract:'11-canonical+6-legacy-only',
@@ -14454,9 +14454,13 @@ async function f32RecuperarCursoresSiFaltanDatos(){
 async function f32PullV4(opts={}){
   if(typeof stockAjustePendienteUX!=='undefined'&&stockAjustePendienteUX)return {ok:false,skip:true,reason:'stock-adjustment'};
   if(!sb||!sesion||!enLinea||!f3Activo()||!f3Estado.comercioId)return {ok:false,skip:true};
-  const scope=`${sesion.user.id}:${f3Estado.comercioId}`;
+  // Volver a revisar si el catálogo cambia entre vacío y cargado durante esta
+  // sesión. Un cursor avanzado no demuestra que sus filas sigan en el equipo.
+  const catalogoVacio=typeof db!=='undefined'&&Array.isArray(db.productos)&&db.productos.length===0;
+  const scope=`${sesion.user.id}:${f3Estado.comercioId}:${catalogoVacio?'vacio':'cargado'}`;
   const reanudandoRecuperacion=f32EstadoPull().recuperacionPendiente===true;
   f32RecuperacionReplay=reanudandoRecuperacion;
+  let revisionLocalCompletada=true;
   try{
     const projection=await f5RefrescarProyeccion();
     // Catch-up completo con barreras: primero vacía maestros, después vacía cada stream
@@ -14466,7 +14470,7 @@ async function f32PullV4(opts={}){
     if(f32RevisionLocalInicialScope!==scope&&!reanudandoRecuperacion){
       let recuperar=false;
       try{recuperar=await f32RecuperarCursoresSiFaltanDatos();}
-      catch(error){console.warn('F3.2 revisión de datos locales:',error);}
+      catch(error){revisionLocalCompletada=false;console.warn('F3.2 revisión de datos locales:',error);}
       if(recuperar){
         f32RecuperacionReplay=true;
         maestros=await f32bDrenarMaestrosAntesOperaciones(opts);
@@ -14476,7 +14480,7 @@ async function f32PullV4(opts={}){
     const pull=f32bEstado();pull.lastPullAt=new Date().toISOString();pull.lastError=null;
     pull.recuperacionPendiente=false;
     await f32PersistirFinalizacion();
-    f32RevisionLocalInicialScope=scope;
+    if(revisionLocalCompletada)f32RevisionLocalInicialScope=scope;
     if(typeof render==='function'&&((operaciones.aplicados||0)||(operaciones.borrados||0)))render();
     return {ok:true,maestros,operaciones,manifestId:projection.manifest.id,coverage:projection.coverage};
   }finally{f32RecuperacionReplay=false;}
