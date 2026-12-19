@@ -23,7 +23,7 @@ const PROTEGIDAS=['f5ValidarCoberturaServidor','f5RefrescarProyeccion','f3LeerEs
   'f32bHayMasMaestrosRemotos','f32bDrenarMaestrosAntesOperaciones','f32bDrenarOperacionesCompleto','f32RecuperarCursoresSiFaltanDatos','f32PullV4','f33ReactivarPausadasLicencia','f33ReactivarCierresListos',
   'f33ReintentarTodo','f33ReintentarOperacion','f33DescartarOperacion','f33CerrarConExcepcion','f34Marcar','f34CompararOperacion','f5EmitirOReutilizarLease','fiadoPrepararCorreccion',
   'fiadoAplicarCorreccionServidor','f5GuardarNombreComercioRemoto','obtenerBackupAuto','f52ConsultarTraspasoCaja','subirFotoProducto','rev84RevisarRespuesta','leerFacturaFoto','f43LoadLocalOnly',
-  'f5Inicializar','f6EntrarAplicacion','f6ResolverEntrada','f42PrepararF3ParaPull'];
+  'recuperarGuardadoLocal','f5Inicializar','f6EntrarAplicacion','f6ResolverEntrada','f42PrepararF3ParaPull'];
 test('cada espera de los procesos de datos vuelve a comprobar el contexto',()=>{
   for(const n of PROTEGIDAS){
     const f=fuente(n).replace(/\/\/.*$/gm,'');
@@ -53,8 +53,8 @@ test('una fila de otro comercio no se aplica aunque esté guardada como diferida
 });
 
 function base(){
-  const c=contexto({persistenciasIdbPendientes:0,colaPersistenciaIdb:Promise.resolve(),falloGuardadoLocal:false,errores:0,marcarPersistenciaOk(){},marcarPersistenciaError(){c.errores++;}});
-  vm.runInContext(fuente('encolarPersistenciaIdb')+'\n'+fuente('esperarPersistenciaLocal'),c);return c;
+  const c=contexto({setTimeout,clearTimeout,faltaGuardadoCompleto:false,guardadosSinConfirmar:new Set(),persistenciasIdbPendientes:0,colaPersistenciaIdb:Promise.resolve(),falloGuardadoLocal:false,errores:0,marcarPersistenciaOk(){},marcarPersistenciaError(){c.errores++;}});
+  vm.runInContext(['hayGuardadoSinConfirmar','encolarPersistenciaIdb','esperarPersistenciaLocal','confirmarGuardadoLocal'].map(fuente).join('\n'),c);return c;
 }
 test('un guardado en espera no se escribe en la base del usuario siguiente',async()=>{
   const c=base(),escrito=[];let seguir;
@@ -73,6 +73,34 @@ test('cerrar sesión espera los guardados del comercio antes de cambiar',async()
   orden.length=0;await c.f3AbrirSesion({user:{id:'b'},access_token:'nuevo'});assert.deepEqual(orden,[],'renovar la misma sesión no cierra nada');
   c.sesion=null;await c.f3AbrirSesion({user:{id:'c'}});assert.deepEqual(orden,['cierra'],'tras un ingreso fallido también empieza limpio');
 });
+// r2: la salida voluntaria exige que todo haya quedado guardado; la obligada lo intenta y cierra igual.
+function salida({falla=false,recupera=()=>true}={}){
+  const c=base(),hecho=[];c.f3CerrarContextoDatos=()=>{hecho.push('cierra');c.sesion=null;vm.runInContext('f3EpocaDatos++',c);};
+  c.falloGuardadoLocal=falla;c.recuperarGuardadoLocal=async()=>{hecho.push('reintenta');if(!recupera())throw new Error('lleno');c.falloGuardadoLocal=false;};
+  Object.assign(c,{f61SesionCerrada:false,f61CerrarAuthLocal:async()=>{hecho.push('auth');return {};},f3PantallaSalida(){},f3SalidaSinGuardar:()=>{hecho.push('ofrece reintentar');return false;},
+    f61LimpiarAvisoSesion(){},mostrarLogin:()=>hecho.push('ingreso'),f3RecargarTrasSalir:()=>hecho.push('recarga'),aviso(){}});
+  vm.runInContext('let f3SalidaEnCurso=false;\n'+fuente('f3CerrarSesionDatos')+'\n'+fuente('cerrarSesion'),c);return {c,hecho};
+}
+test('un guardado fallido detiene la salida voluntaria y no la obligada',async()=>{
+  let x=salida();assert.equal(await x.c.cerrarSesion(),true);assert.deepEqual(x.hecho,['auth','cierra','ingreso','recarga']);
+  x=salida({falla:true});assert.equal(await x.c.cerrarSesion(),true);assert.deepEqual(x.hecho,['reintenta','auth','cierra','ingreso','recarga'],'si el reintento guarda, sale');
+  x=salida({falla:true,recupera:()=>false});assert.equal(await x.c.cerrarSesion({type:'click'}),false);assert.deepEqual(x.hecho,['reintenta','ofrece reintentar']);assert.equal(x.c.sesion.user.id,'a');
+  assert.equal(await x.c.cerrarSesion({perder:true}),false,'perder los cambios exige una sesión anulada');
+  x=salida({falla:true,recupera:()=>false});x.c.f61SesionCerrada=true;assert.equal(await x.c.cerrarSesion({perder:true}),true);
+  x=salida({falla:true,recupera:()=>false});assert.equal(await x.c.f3CerrarSesionDatos(),false,'informa que no quedó guardado');assert.deepEqual(x.hecho,['reintenta','cierra']);
+});
+test('un guardado que no termina no deja la salida esperando para siempre',async()=>{
+  const {c}=salida();c.encolarPersistenciaIdb(()=>new Promise(()=>{}));assert.equal(await c.confirmarGuardadoLocal(30),false);
+});
+test('los guardados fallidos se anotan salvo la compra que se deshace',async()=>{
+  const c=base();let falla=true;const intento=async()=>{if(falla)throw new Error('lleno');return true;};
+  Object.assign(c,{db:{},reemplazarIdbDesdeDb:intento,persistirCambiosIdb:intento,persistirMetaIdb:async()=>true});vm.runInContext(fuente('guardarLocal'),c);
+  const uno={hayCambios:true},compra={hayCambios:true,esCompraFactura:true};
+  await assert.rejects(c.guardarLocal(uno));await assert.rejects(c.guardarLocal(compra));assert.deepEqual([...c.guardadosSinConfirmar],[uno]);
+  await assert.rejects(c.guardarLocal(null,{full:true}));assert.equal(c.faltaGuardadoCompleto,true);c.falloGuardadoLocal=false;assert.equal(c.hayGuardadoSinConfirmar(),true,'un guardado posterior correcto no lo oculta');
+  falla=false;await c.guardarLocal(uno);await c.guardarLocal(null,{full:true});assert.equal(c.hayGuardadoSinConfirmar(),false);
+  falla=true;assert.equal(await c.guardarLocal(uno),true,'lo ya guardado no se escribe otra vez');
+});
 test('una base que termina de abrirse tarde no queda como la actual',async()=>{
   const pedidos=[],c=contexto({tieneIndexedDB:true,f1Idb:null,f1IdbNombre:'',F1_IDB_VERSION:1,indexedDB:{open:n=>{const r={result:{nombre:n,cerrada:false,close(){this.cerrada=true;}}};pedidos.push(r);return r;}}});
   vm.runInContext("const nombreIdb=()=>'db-'+(sesion?sesion.user.id:'anon');\n"+fuente('cerrarIdb')+'\n'+fuente('abrirIdb'),c);
@@ -83,7 +111,7 @@ test('una base que termina de abrirse tarde no queda como la actual',async()=>{
 });
 
 test('cerrar el contexto no deja nada del comercio anterior en memoria',()=>{
-  const llamadas=[],c=vm.createContext({sesion:{user:{id:'a'}},db:{productos:[1]},f3Estado:{comercioId:'ca',pull:{diferidos:{config:{}}}},snapshotLocal:{},ultimaNubeDb:{},revisionNube:9,cambioLocalSeq:4,pendienteSubir:true,ultimaSync:'x',
+  const llamadas=[],c=vm.createContext({falloGuardadoLocal:true,faltaGuardadoCompleto:true,avisoFalloGuardadoMostrado:true,guardadosSinConfirmar:new Set([{}]),sesion:{user:{id:'a'}},db:{productos:[1]},f3Estado:{comercioId:'ca',pull:{diferidos:{config:{}}}},snapshotLocal:{},ultimaNubeDb:{},revisionNube:9,cambioLocalSeq:4,pendienteSubir:true,ultimaSync:'x',
     tGuardar:1,f3Timer:2,f5AuthorityTimer:3,f3ContextoServidorVerificado:true,f3OpsPendientesEnGuardar:[1],f3DrainPendiente:true,f3DrainPendienteAllowHidden:true,f32RevisionLocalInicialScope:'a',f32RecuperacionReplay:true,
     f3Procesando:true,f32Procesando:true,f32Descargando:true,f32EsperaLecturaAgotada:true,sincronizando:true,guardando:true,f33ProcesandoLicencia:true,f5AuthorityBusy:true,f34Escaneando:true,
     ticket:[1],clienteFiado:'c',recibido:'9',pagoMixto:[1],ventaEnProceso:true,fiadoCobroPendiente:{},fiadoAvisoCobro:{},fiadoCorreccionActiva:true,cierreConteoPendienteUX:{},cierreEnProceso:true,
@@ -93,7 +121,8 @@ test('cerrar el contexto no deja nada del comercio anterior en memoria',()=>{
   vm.runInContext(fuente('f3CerrarContextoDatos'),c);const antes=c.f3ContextoDatos();c.f3CerrarContextoDatos();
   assert.notEqual(c.f3ContextoDatos(),antes);assert.deepEqual(llamadas,[1,2,3,'pull','f43','idb']);
   for(const n of ['sesion','snapshotLocal','ultimaNubeDb','ultimaSync','tGuardar','f3Timer','f5AuthorityTimer','fiadoCobroPendiente','fiadoAvisoCobro','cierreConteoPendienteUX','stockAjustePendienteUX','stockAjusteAvisoUX','facturaIA','compraFacturaCajaAntes'])assert.equal(c[n],null,n);
-  for(const n of ['pendienteSubir','f3ContextoServidorVerificado','f3DrainPendiente','f3DrainPendienteAllowHidden','f32RecuperacionReplay','f3Procesando','f32Procesando','f32Descargando','f32EsperaLecturaAgotada','sincronizando','guardando','f33ProcesandoLicencia','f5AuthorityBusy','f34Escaneando','ventaEnProceso','fiadoCorreccionActiva','cierreEnProceso','compraFacturaEnPersistencia'])assert.equal(c[n],false,n);
+  for(const n of ['pendienteSubir','f3ContextoServidorVerificado','f3DrainPendiente','f3DrainPendienteAllowHidden','f32RecuperacionReplay','f3Procesando','f32Procesando','f32Descargando','f32EsperaLecturaAgotada','sincronizando','guardando','f33ProcesandoLicencia','f5AuthorityBusy','f34Escaneando','ventaEnProceso','fiadoCorreccionActiva','cierreEnProceso','compraFacturaEnPersistencia','falloGuardadoLocal','faltaGuardadoCompleto','avisoFalloGuardadoMostrado'])assert.equal(c[n],false,n);
+  assert.equal(c.guardadosSinConfirmar.size,0,'quien ingresa después no recibe los guardados fallidos');
   for(const n of ['ticket','pagoMixto','revisionFactura','f3OpsPendientesEnGuardar'])assert.equal(c[n].length,0,n);
   assert.equal(c.db.productos.length+c.f5GestionEmpleados.items.length+c.revisionNube+c.cambioLocalSeq,0);assert.equal(c.f3Estado.comercioId,null);
 });

@@ -157,7 +157,7 @@ async function vaciarCola(page){
       return x.continue().catch(()=>{});
     });
     ctx.retener=(url,descarga=false)=>{const k={url,descarga};k.soltar=new Promise(s=>k.suelta=s);k.enCamino=new Promise((s,n)=>{k.llego=s;setTimeout(()=>n(new Error('NO_LLEGO_EL_PEDIDO '+url)),30000);});k.enCamino.catch(()=>{});ctx.reglas.retener=k;return k;};
-    const page=await ctx.newPage();page.setDefaultTimeout(40000);page.on('pageerror',e=>errores.push(e.message));page.avisosSalida=0;page.on('dialog',d=>{if(d.type()!=='beforeunload')return d.dismiss();page.avisosSalida++;return d.accept();});
+    const page=await ctx.newPage();page.setDefaultTimeout(40000);page.on('pageerror',e=>{if(!/Prueba local/.test(e.message))errores.push(e.message);});page.avisosSalida=0;page.on('dialog',d=>{if(d.type()!=='beforeunload')return d.dismiss();page.avisosSalida++;return d.accept();});
     await page.goto(URL_APP);return {ctx,page};
   };
   // Con recarga=false se prueba el control en memoria solo, sin la ayuda de la página nueva.
@@ -277,6 +277,26 @@ async function vaciarCola(page){
       await salir(page);await ingresar(page,DOS);const a=await ajeno(page,DOS,UNO);ver(!a.length,`ticket sin cobrar: no pasa a Dos${a.length?' → '+a.join(', '):''}`);
       await salir(page);await ingresar(page,UNO);
     }
+    // 7b. El dispositivo deja de guardar: salir se detiene; al liberarse, se reintenta, entra Dos y vuelve Uno.
+    if(activo('guardado')){
+      const ms={},ops=['producto','cliente','venta','fiado','egreso','compra_stock'];await conDeuda(page);await turno(page);await vaciarCola(page);
+      await page.evaluate(()=>{const o=IDBDatabase.prototype.transaction;globalThis.__falla=true;IDBDatabase.prototype.transaction=function(...a){if(globalThis.__falla&&a[1]==='readwrite')throw new DOMException('Prueba local','QuotaExceededError');return o.apply(this,a);};});
+      ctx.reglas.cortar=/\/rest\/v1\//;
+      for(const nombre of ops){ms[nombre]=marca(UNO,'sin guardar '+nombre);await hacer(page,nombre,ms[nombre]).catch(()=>{});}
+      await page.evaluate(()=>{document.querySelectorAll('.ov').forEach(o=>o.remove());document.querySelector('#btnLogout').click();});
+      await page.waitForSelector('#salidaReintentar,#loginWrap:not([hidden])',{timeout:30000});
+      const sigue=await page.evaluate(ms=>!!sesion&&!!document.querySelector('#salidaReintentar')&&ms.every(m=>JSON.stringify(db).includes(m)),Object.values(ms));
+      ver(sigue,'guardado fallido: no cierra la sesión, conserva los seis cambios y ofrece reintentar');
+      if(sigue){await page.click('#salidaReintentar');await page.waitForFunction(()=>!f3SalidaEnCurso);ver(await page.evaluate(()=>!!sesion&&!!document.querySelector('#salidaReintentar')),'guardado fallido: reintentar mientras sigue fallando tampoco cierra');}
+      await page.evaluate(()=>{globalThis.__falla=false;});if(sigue)await page.click('#salidaReintentar');
+      await page.waitForSelector('#loginWrap:not([hidden])',{timeout:30000});ctx.reglas.cortar=null;await ingresar(page,DOS,{quieta:false});await asentar(page,DOS,'guardado fallido');
+      const a=await ajeno(page,DOS,UNO);ver(!a.length,`guardado fallido: Dos abre sin nada de Uno${a.length?' → '+a.join(', '):''}`);
+      for(const x of ops)ver((await deOtraBase(page,UNO.userId,ms[x]))?.length>0,`guardado fallido: ${x} de Uno quedó en su base`);
+      const m2=marca(DOS,'producto');await hacer(page,'producto',m2);const q2=await vaciarCola(page);ver(!q2.length&&sql(OPERACIONES.producto.cuenta(DOS,m2))==='1','guardado fallido: Dos guarda y sincroniza lo suyo');
+      await salir(page);await ingresar(page,UNO);const q=await vaciarCola(page);
+      for(const x of ops)ver(sql(OPERACIONES[x].cuenta(UNO,ms[x]))==='1',`guardado fallido: al volver Uno, ${x} llega una sola vez (${sql(OPERACIONES[x].cuenta(UNO,ms[x]))})${q.length?' → '+q.join(' | '):''}`);
+      const b=await ajeno(page,UNO,DOS);ver(!b.length,`guardado fallido: Uno no tiene nada de Dos${b.length?' → '+b.join(', '):''}`);
+    }
     // 8. Recorrido tal como lo hace la persona, con la página nueva que abre Cerrar sesión.
     if(activo('recarga')&&await page.evaluate(()=>typeof f3RecargarTrasSalir==='function')){
       r.antesDeRecargar=await page.evaluate(()=>({guardando:persistenciasIdbPendientes,pendienteSubir}));await page.reload();await listo(page,UNO.id,true);await turno(page);await page.evaluate(()=>{globalThis.__vieja=true;});page.avisosSalida=0;
@@ -288,6 +308,11 @@ async function vaciarCola(page){
       ver(!a.length,`recarga al salir: Dos abre limpio${a.length?' → '+a.join(', '):''}`);
       await page.evaluate(()=>document.querySelector('#btnLogout').click());await page.waitForTimeout(1500);await ingresar(page,UNO);const q=await vaciarCola(page);
       ver(!q.length&&sql(OPERACIONES.venta.cuenta(UNO,m))==='1','recarga al salir: la venta de Uno queda una sola vez');
+    }
+    // 8b. El diagnóstico de sólo lectura, sobre las bases reales que dejó el recorrido.
+    if(activo('diagnostico')){
+      const d=await page.evaluate(c=>(0,eval)(c),fs.readFileSync(path.join(__dirname,'../tools/diagnostico-aislamiento.js'),'utf8'));
+      ver(d.bases.length>=2&&!d.senales.length&&!d.errores.length,'diagnóstico: '+d.conclusion+(d.senales.length?' → '+d.senales.map(x=>x.nivel+': '+x.que).join('; '):''));
     }
     // 9. Alta de un comercio nuevo en un navegador donde ya hubo otra sesión: tiene que poder trabajar al terminar.
     // Solo si se pide con MC_SOLO=alta: cada corrida crea un comercio ficticio más en el entorno local.

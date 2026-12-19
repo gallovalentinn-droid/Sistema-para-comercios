@@ -1259,7 +1259,7 @@ const MICOMERCIO_BUILD=Object.freeze({
   version:'6.0.0-f6-rc2',
   phase:'F6',
   packageRevision:124,
-  packageEdition:'2026-12-19-rev124-aislamiento-r1',
+  packageEdition:'2026-12-19-rev124-aislamiento-r2',
   baseBuild:'5.0.0-f5-rc2',
   projectionContract:'f5-projection-v1',
   configContract:'11-canonical+6-legacy-only',
@@ -1484,6 +1484,11 @@ let ultimaSync = null;
 // F0: si el navegador agota su cuota local, el problema debe quedar visible.
 // Se limpia solamente después de una escritura local exitosa.
 let falloGuardadoLocal = false;
+// Un guardado que falla conserva acá sus cambios y sus operaciones hasta que un reintento los
+// confirme: un guardado posterior correcto no demuestra que el anterior haya quedado escrito.
+const guardadosSinConfirmar=new Set();
+let faltaGuardadoCompleto=false;
+function hayGuardadoSinConfirmar(){return falloGuardadoLocal||faltaGuardadoCompleto||guardadosSinConfirmar.size>0;}
 let fiadoCorreccionActiva=false;
 let avisoFalloGuardadoMostrado = false;
 
@@ -3184,8 +3189,15 @@ function leerLegacyAnon(){
     return o&&o.db?o:null;
   }catch(e){return null;}
 }
+// La base sin cuenta sólo puede ser de quien ingresa si este navegador no se usó con otra cuenta: en REV118,
+// una descarga que terminaba después de cerrar sesión dejaba ahí datos del comercio anterior. Ante la duda, no se vincula.
+async function navegadorUsadoPorOtraCuenta(propia){
+  try{return (await indexedDB.databases()).some(b=>/^MiComercio-F1-/.test(b.name||'')&&b.name!=='MiComercio-F1-anon'&&b.name!==propia);}
+  catch(_e){return true;}
+}
 async function detectarOrigenAnonConDatos(){
   if(!sesion) return null;
+  if(await navegadorUsadoPorOtraCuenta(nombreIdb())) return null;
   try{
     const anonIdb=await leerIdbPorNombre('MiComercio-F1-anon');
     if(anonIdb&&baseTieneDatosReales(anonIdb.db)) return anonIdb;
@@ -3229,6 +3241,7 @@ function estadoMetaIdb(){
 function marcarPersistenciaOk(){
   const veniaFallando=falloGuardadoLocal;
   falloGuardadoLocal=false; avisoFalloGuardadoMostrado=false;
+  if(faltaGuardadoCompleto||guardadosSinConfirmar.size) setTimeout(()=>{confirmarGuardadoLocal().catch(()=>{});},0);
   if(veniaFallando) setTimeout(()=>{pintarFoot();aviso('El guardado local volvió a funcionar','ok');},0);
 }
 function marcarPersistenciaError(e){
@@ -3248,6 +3261,52 @@ function encolarPersistenciaIdb(fn){
   return p;
 }
 async function esperarPersistenciaLocal(){ try{await colaPersistenciaIdb;return !falloGuardadoLocal;}catch(e){return false;} }
+// Espera todas las escrituras en curso, reintenta las que fallaron y dice si quedó todo guardado.
+async function confirmarGuardadoLocal(limite=20000){
+  const vig=f3Guardia(false);let reloj=null,vencido=false;
+  // Al terminar una escritura, su proceso puede encolar otra: se cede el turno antes de mirar.
+  const asentar=async()=>{for(let i=0;i<50&&!vencido;i++){await esperarPersistenciaLocal();await new Promise(r=>setTimeout(r,0));if(!persistenciasIdbPendientes)return vig.mismaSesion();}return false;};
+  const confirmar=async()=>{
+    if(!await asentar())return false;
+    if(!hayGuardadoSinConfirmar())return true;
+    try{await recuperarGuardadoLocal();}catch(_e){return false;}
+    return await asentar()&&!hayGuardadoSinConfirmar();
+  };
+  try{return await Promise.race([confirmar(),new Promise(r=>{reloj=setTimeout(()=>{vencido=true;r(false);},limite);})]);}
+  finally{clearTimeout(reloj);}
+}
+// Vuelve a guardar lo que falló, en una sola transacción. De cada registro se guarda el valor actual
+// (no el del intento fallido, que pudo quedar viejo) y cada operación entra una sola vez.
+function recuperarGuardadoLocal(){
+  const vig=f3Guardia(false);
+  const pendientes=[...guardadosSinConfirmar],completo=faltaGuardadoCompleto,registros=new Map();
+  const anotar=(coleccion,id)=>{
+    if(!registros.has(coleccion))registros.set(coleccion,new Map());
+    const actual=(db[coleccion]||[]).find(x=>x.id===id);
+    registros.get(coleccion).set(id,actual?clonarLocal(actual):null);
+  };
+  if(completo)SYNC_COLECCIONES.forEach(k=>registros.set(k,new Map((db[k]||[]).map(x=>[x.id,clonarLocal(x)]))));
+  else pendientes.forEach(c=>{c.puts.forEach(x=>anotar(x.coleccion,x.valor.id));c.deletes.forEach(x=>anotar(x.coleccion,x.id));});
+  const operaciones=pendientes.flatMap(operacionesDeCambios);
+  if(operaciones.length)pendienteSubir=true;
+  return encolarPersistenciaIdb(async()=>{
+    cerrarIdb(); // una conexión que el navegador cerró no se recupera sola
+    const d=vig(await abrirIdb());
+    const tx=d.transaction([...registros.keys(),F1_META_STORE,F1_OUTBOX_STORE],'readwrite');
+    const outbox=tx.objectStore(F1_OUTBOX_STORE),existentes=new Set(vig(await idbReq(outbox.getAllKeys())));
+    registros.forEach((filas,coleccion)=>{
+      const os=tx.objectStore(coleccion);if(completo)os.clear();
+      filas.forEach((valor,id)=>{if(valor)os.put(valor);else os.delete(id);});
+    });
+    tx.objectStore(F1_META_STORE).put({key:'state',value:estadoMetaIdb()});
+    f3PersistirEstadoEnTx(tx);
+    operaciones.forEach(o=>{if(!existentes.has(o.operationId))outbox.put(clonarLocal(o));});
+    vig(await idbTx(tx));
+    pendientes.forEach(c=>{c.guardado=true;guardadosSinConfirmar.delete(c);});
+    if(completo)faltaGuardadoCompleto=false;
+    return true;
+  });
+}
 
 async function leerLocalIdb(){
   const vig=f3Guardia(false);
@@ -3313,7 +3372,13 @@ async function persistirCambiosIdb(cambios){
   f3PersistirEstadoEnTx(tx,cambios.esCompraFactura);
   // Una outbox solo tiene sentido si existe un destino remoto autenticado.
   // En modo local los cambios ya quedaron aplicados atómicamente en sus stores.
-  if(conBackend) tx.objectStore(F1_OUTBOX_STORE).put({
+  // F3 shadow: operación v4 tipada + cambio local quedan atómicos en IndexedDB.
+  if(conBackend) operacionesDeCambios(cambios).forEach(o=>tx.objectStore(F1_OUTBOX_STORE).put(clonarLocal(o)));
+  vig(await idbTx(tx)); return true;
+}
+function operacionesDeCambios(cambios){
+  if(!cambios.operationId) return [];
+  return [{
     operationId:cambios.operationId,
     schemaVersion:F1_SCHEMA_VERSION,
     payloadVersion:F1_PAYLOAD_VERSION,
@@ -3322,16 +3387,23 @@ async function persistirCambiosIdb(cambios){
     localSeq:cambios.localSeq,
     createdAt:cambios.fecha,
     estado:'pendiente_v3', intentos:0, ultimoError:null,
-    payload:{puts:clonarLocal(cambios.puts),deletes:clonarLocal(cambios.deletes),configChanged:!!cambios.configChanged,configKeys:[...(cambios.configKeys||[])],config:cambios.configChanged?clonarLocal(cambios.config):null}
-  });
-  // F3 shadow: operación v4 tipada + cambio local quedan atómicos en IndexedDB.
-  if(conBackend&&(cambios.v4Operations||[]).length){
-    (cambios.v4Operations||[]).forEach(o=>tx.objectStore(F1_OUTBOX_STORE).put(clonarLocal(o)));
-  }
-  vig(await idbTx(tx)); return true;
+    payload:{puts:cambios.puts,deletes:cambios.deletes,configChanged:!!cambios.configChanged,configKeys:[...(cambios.configKeys||[])],config:cambios.configChanged?cambios.config:null}
+  },...(cambios.v4Operations||[])];
 }
 function guardarLocal(cambios=null,{full=false}={}){
-  return encolarPersistenciaIdb(()=>full?reemplazarIdbDesdeDb(db):(cambios?persistirCambiosIdb(cambios):persistirMetaIdb()));
+  return encolarPersistenciaIdb(async()=>{
+    try{
+      // Si otro reintento ya guardó estos cambios, repetirlos podría pisar una edición posterior.
+      const r=await (full?reemplazarIdbDesdeDb(db):(cambios&&!cambios.guardado?persistirCambiosIdb(cambios):persistirMetaIdb()));
+      if(full)faltaGuardadoCompleto=false;
+      else if(cambios){cambios.guardado=true;guardadosSinConfirmar.delete(cambios);}
+      return r;
+    }catch(e){
+      // Una compra de factura que no se guarda se deshace en pantalla: no queda nada por recuperar.
+      if(!f3EsCambioContexto(e)){if(full)faltaGuardadoCompleto=true;else if(cambios&&cambios.hayCambios&&!cambios.esCompraFactura)guardadosSinConfirmar.add(cambios);}
+      throw e;
+    }
+  });
 }
 async function confirmarOutboxHasta(localSeq){
   const vig=f3Guardia(false);
@@ -3745,8 +3817,8 @@ async function subirALaNube(){
         if(sinLicencia){
           aviso('La licencia fue desactivada. Los cambios quedaron pendientes en este dispositivo.','bad');
           if(sb) await f61CerrarAuthLocal();
-          await f3CerrarSesionDatos();
-          setTimeout(()=>mostrarLogin({texto:'Tu cuenta no está activa. Contactá al administrador.',tipo:'warn'}),100);
+          const guardado=await f3CerrarSesionDatos();
+          setTimeout(()=>mostrarLogin({texto:'Tu cuenta no está activa. Contactá al administrador.'+(guardado?'':' Los últimos cambios no se pudieron guardar en este dispositivo.'),tipo:'warn'}),100);
           return false;
         }
 
@@ -3876,7 +3948,7 @@ window.addEventListener('offline',()=>{
   enLinea=false; pintarFoot(); aviso('Te quedaste sin conexión — seguí vendiendo, se guarda en este dispositivo','bad');
 });
 window.addEventListener('beforeunload',e=>{
-  if(persistenciasIdbPendientes>0 || (pendienteSubir&&sb&&sesion)){e.preventDefault();e.returnValue='';}
+  if(persistenciasIdbPendientes>0 || hayGuardadoSinConfirmar() || (pendienteSubir&&sb&&sesion)){e.preventDefault();e.returnValue='';}
 });
 
 /* ── acceso: login contra Supabase y chequeo de licencia activa ── */
@@ -3970,6 +4042,7 @@ function f3CerrarContextoDatos(){
   f32DetenerPull();
   if(window.MiComercioF43)window.MiComercioF43.olvidarContexto();
   cerrarIdb();
+  guardadosSinConfirmar.clear();faltaGuardadoCompleto=false;falloGuardadoLocal=false;avisoFalloGuardadoMostrado=false;
   sesion=null;db=VACIA();snapshotLocal=null;ultimaNubeDb=null;revisionNube=0;cambioLocalSeq=0;pendienteSubir=false;ultimaSync=null;
   f3Estado=f3EstadoInicial();f3ContextoServidorVerificado=false;
   f3OpsPendientesEnGuardar=[];f3DrainPendiente=false;f3DrainPendienteAllowHidden=false;f32RevisionLocalInicialScope='';f32RecuperacionReplay=false;
@@ -3980,10 +4053,12 @@ function f3CerrarContextoDatos(){
   cierreConteoPendienteUX=null;cierreEnProceso=false;stockAjustePendienteUX=null;stockAjusteAvisoUX=null;facturaIA=null;revisionFactura=[];compraFacturaEnPersistencia=false;compraFacturaCajaAntes=null;
   f5GestionEmpleados={comercioId:'',codigo:'',items:[],loading:false,loaded:false,error:'',soloActivos:false};
 }
-// Antes de cerrar, lo que ya se estaba guardando termina en la base de su dueño.
+// Cierre obligado (licencia o usuario distinto): lo que se estaba guardando termina en la base de su
+// dueño y lo que falló se reintenta una vez, pero la sesión se cierra igual. Devuelve si quedó todo guardado.
 async function f3CerrarSesionDatos(){
-  for(let i=0;i<50&&persistenciasIdbPendientes>0;i++)await esperarPersistenciaLocal();
-  f3CerrarContextoDatos();
+  const vig=f3Guardia(false),guardado=await confirmarGuardadoLocal();
+  if(vig.mismaSesion())f3CerrarContextoDatos();
+  return guardado;
 }
 async function f3AbrirSesion(nueva){
   if(sesion&&sesion.user?.id!==nueva?.user?.id)await f3CerrarSesionDatos();
@@ -3996,19 +4071,73 @@ function f3RecargarTrasSalir(){
   if(navigator.onLine===false&&!(navigator.serviceWorker&&navigator.serviceWorker.controller))return false;
   location.reload();return true;
 }
-async function cerrarSesion(){
-  try{await esperarPersistenciaLocal();}catch(error){aviso('No se pudo confirmar el guardado local. No cierres sesión todavía.','bad');return false;}
+// Mientras se cierra la sesión no se puede cargar nada nuevo: el resto de la pantalla queda inerte.
+let f3SalidaInertes=null,f3SalidaEnCurso=false;
+function f3TeclaSalida(e){
+  const ov=document.getElementById('salidaOv');if(!ov)return;
+  e.stopImmediatePropagation();
+  if(!ov.contains(e.target))e.preventDefault();
+  if(e.key==='Escape'){const seguir=document.getElementById('salidaSeguir');if(seguir)seguir.click();}
+}
+function f3PantallaSalida(contenido){
+  const anterior=document.getElementById('salidaOv');if(anterior)anterior.remove();
+  if(!contenido){
+    if(!f3SalidaInertes)return null;
+    f3SalidaInertes.forEach(e=>{e.inert=false;});f3SalidaInertes=null;
+    window.removeEventListener('keydown',f3TeclaSalida,true);return null;
+  }
+  if(!f3SalidaInertes){
+    f3SalidaInertes=[...document.body.children].filter(e=>!e.inert&&!e.classList.contains('toasts'));
+    f3SalidaInertes.forEach(e=>{e.inert=true;});window.addEventListener('keydown',f3TeclaSalida,true);
+  }
+  const ov=document.createElement('div');ov.className='ov';ov.id='salidaOv';ov.style.zIndex='190';
+  ov.innerHTML=`<div class="mod" role="alertdialog" aria-modal="true" aria-labelledby="salidaTitulo" aria-describedby="salidaTexto" tabindex="-1"><div class="mod-h"><h3 id="salidaTitulo">${contenido.titulo}</h3></div><div class="mod-b" id="salidaTexto">${contenido.texto}</div>${contenido.pie?`<div class="mod-f" style="flex-wrap:wrap">${contenido.pie}</div>`:''}</div>`;
+  document.body.appendChild(ov);(ov.querySelector('[data-foco]')||ov.firstElementChild).focus();
+  return ov;
+}
+// No se pudo guardar: la sesión, la pantalla y las operaciones siguen como estaban.
+function f3SalidaSinGuardar(forzada){
+  const ov=f3PantallaSalida({titulo:'No pudimos guardar los últimos cambios',
+    texto:'<p style="margin:0 0 12px;line-height:1.6">Siguen en esta pantalla para que no se pierdan. Este dispositivo no está dejando guardar: puede faltar espacio.</p><p style="margin:0;line-height:1.6">Liberá espacio y reintentá. No cierres ni recargues esta página.</p>',
+    pie:`${forzada?'<button type="button" class="btn ghost" id="salidaPerder">Salir sin guardar</button>':''}${esDuenio()?'<button type="button" class="btn ghost" id="salidaCopia">Descargar copia</button>':''}<button type="button" class="btn ghost" id="salidaSeguir">Seguir acá</button><button type="button" class="btn" id="salidaReintentar" data-foco>Reintentar y salir</button>`});
+  $('#salidaReintentar',ov).onclick=()=>cerrarSesion({forzada});
+  $('#salidaSeguir',ov).onclick=()=>{f3PantallaSalida(null);const boton=$('#btnLogout');if(boton)boton.focus();};
+  const copia=$('#salidaCopia',ov);if(copia)copia.onclick=descargarBackup;
+  // Con la sesión anulada por el servidor, quedarse adentro no puede ser la única opción.
+  const perder=$('#salidaPerder',ov);if(perder)perder.onclick=()=>{
+    const aviso2=f3PantallaSalida({titulo:'¿Salir sin guardar?',texto:'<p style="margin:0;line-height:1.6">Los últimos cambios hechos en este dispositivo se pierden y no se pueden recuperar.</p>',
+      pie:'<button type="button" class="btn ghost" id="salidaVolver" data-foco>Volver</button><button type="button" class="btn rojo" id="salidaConfirmar">Perder los cambios y salir</button>'});
+    $('#salidaVolver',aviso2).onclick=()=>f3SalidaSinGuardar(true);
+    $('#salidaConfirmar',aviso2).onclick=()=>cerrarSesion({forzada:true,perder:true});
+  };
+  return false;
+}
+async function cerrarSesion({forzada=false,perder=false}={}){
+  if(f3SalidaEnCurso)return false;
+  f3SalidaEnCurso=true;
+  const vig=f3Guardia(false);forzada=forzada===true||f61SesionCerrada;perder=perder===true&&forzada;
+  // Otro proceso pudo cerrar la sesión durante la espera (por ejemplo, la licencia): ya no hay nada que cerrar.
+  const guardado=async()=>await confirmarGuardadoLocal()||perder||!vig.mismaSesion();
+  f3PantallaSalida({titulo:'Cerrando sesión',texto:'<p role="status" style="margin:0">Guardando los últimos cambios en este dispositivo…</p>'});
   try{
-    const result=await f61CerrarAuthLocal();
-    if(result&&result.error)throw result.error;
-  }catch(error){aviso('No pudimos cerrar la sesión de este dispositivo. Revisá la conexión y volvé a intentar.','bad');return false;}
-  await f3CerrarSesionDatos();
-  f61LimpiarAvisoSesion();
-  mostrarLogin();
-  f3RecargarTrasSalir();
-  return true;
+    if(!await guardado())return f3SalidaSinGuardar(forzada);
+    if(vig.mismaSesion()){
+      try{
+        const result=await f61CerrarAuthLocal();
+        if(result&&result.error)throw result.error;
+      }catch(error){f3PantallaSalida(null);aviso('No pudimos cerrar la sesión de este dispositivo. Revisá la conexión y volvé a intentar.','bad');return false;}
+      // Lo que se haya escrito mientras respondía el servidor también tiene que estar guardado.
+      if(!await guardado())return f3SalidaSinGuardar(forzada);
+      if(vig.mismaSesion())f3CerrarContextoDatos();
+    }else{f3PantallaSalida(null);return true;} // quien la cerró ya muestra el ingreso con su motivo
+    f61LimpiarAvisoSesion();
+    mostrarLogin();
+    f3RecargarTrasSalir();
+    return true;
+  }finally{f3SalidaEnCurso=false;}
 }
 function mostrarLogin(msg){
+  f3PantallaSalida(null);
   if(!sesion)f3CerrarContextoDatos();
   f6TerminarArranque();
   const startup=document.getElementById('startupLoading');if(startup)startup.hidden=true;
@@ -4047,7 +4176,7 @@ async function mostrarApp(){
     const referencia=detalle.match(/\b(?:F\d[A-Z0-9_]+|NETWORK_TIMEOUT|[A-Za-z]+Error)\b/)?.[0]||'ERROR_APERTURA';
     const mensaje=sesionInvalida?'Tu sesión venció o ya no es válida. Volvé a ingresar para abrir el comercio.':sinPermiso?'Tu cuenta no tiene permiso para abrir este comercio. Volvé a ingresar; si persiste, consultá al dueño.':sinConexion?'Revisá la conexión y volvé a intentar. Tus datos guardados siguen en este dispositivo.':'No pudimos terminar de sincronizar los datos. Tus datos guardados siguen en este dispositivo; evitá cerrar caja hasta que la carga termine.';
     main.innerHTML=`<div class="card"><div class="card-b"><h2>No pudimos abrir el comercio</h2><p>${mensaje}</p>${sesionInvalida||sinPermiso?'':`<p class="hint">Referencia: ${referencia}</p>`}<button type="button" class="btn" id="reintentarInicio">${sesionInvalida||sinPermiso?'Volver a ingresar':'Reintentar'}</button></div></div>`;
-    $('#reintentarInicio',main).onclick=sesionInvalida||sinPermiso?()=>cerrarSesion():()=>mostrarApp();
+    $('#reintentarInicio',main).onclick=sesionInvalida||sinPermiso?()=>cerrarSesion({forzada:true}):()=>mostrarApp();
     return;
   }finally{
     f6TerminarArranque();
@@ -4699,7 +4828,7 @@ function f62PintarActualizacion(){
   banner.innerHTML=`<span><b>Hay una versión nueva</b><br>${listo?'Podés actualizar ahora.':'Terminá la venta o cerrá la ventana abierta para actualizar.'}</span><button type="button" class="btn sm" ${listo?'':'disabled'}>Actualizar</button>`;
   banner.querySelector('button').onclick=async()=>{
     if(!f62PuedeActualizar({ticketEnCurso:ticket.length>0,ventaEnProceso,modalAbierto:!!document.getElementById('ov'),falloGuardadoLocal}))return;
-    const ok=await esperarPersistenciaLocal();if(!ok){aviso('No pudimos confirmar el guardado local. Volvé a intentar.','bad');return;}
+    const ok=await confirmarGuardadoLocal();if(!ok){aviso('No pudimos confirmar el guardado local. Volvé a intentar.','bad');return;}
     try{const reg=await navigator.serviceWorker?.getRegistration();if(reg)await reg.update();location.reload();}
     catch(e){console.error(e);aviso('No pudimos actualizar. Revisá la conexión.','bad');}
   };
