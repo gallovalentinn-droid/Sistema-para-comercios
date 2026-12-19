@@ -1,3 +1,4 @@
+require('./contexto-datos.cjs');
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
 const html=fs.readFileSync(path.join(__dirname,'../beta/index.html'),'utf8');
 function fn(n){const i=html.indexOf('function '+n+'(');assert.ok(i>=0,'Falta '+n);return html.slice(i,html.indexOf('\n}',i)+2);}

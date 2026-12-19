@@ -1,3 +1,4 @@
+require('./contexto-datos.cjs');
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
 const html=fs.readFileSync(path.join(__dirname,'../beta/index.html'),'utf8');
 function fuente(nombre){const m=new RegExp('^(?:async )?function '+nombre+'\\(','m').exec(html);assert.ok(m,nombre);const fin=html.indexOf('\n}',m.index);return html.slice(m.index,fin+2);}

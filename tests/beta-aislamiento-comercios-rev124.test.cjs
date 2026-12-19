@@ -1,0 +1,119 @@
+'use strict';
+// REV124: un proceso empezado con un comercio no puede leer, mostrar ni guardar con otro abierto.
+const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+const html=fs.readFileSync(path.join(__dirname,'../beta/index.html'),'utf8').replace(/\r\n/g,'\n');
+const {bloque}=require('./contexto-datos.cjs');
+function fuente(nombre){
+  const m=new RegExp(`^([ \\t]*)(?:async )?function ${nombre}\\(.*$`,'m').exec(html);assert.ok(m,nombre);
+  const linea=m[0];if(linea.split('{').length===linea.split('}').length&&/\}\s*$/.test(linea))return linea;
+  return html.slice(m.index,html.indexOf('\n'+m[1]+'}',m.index)+m[1].length+2);
+}
+const tick=()=>new Promise(r=>setImmediate(r));
+const cerrado=e=>e.code==='F3_CONTEXTO_CERRADO';
+const contexto=(extra={})=>vm.createContext({sesion:{user:{id:'a'}},f3Estado:{comercioId:'ca'},console:{error(){},warn(){}},...extra});
+
+// Todo lo que sincroniza, baja, sube o escribe en la base local.
+const PROTEGIDAS=['f5ValidarCoberturaServidor','f5RefrescarProyeccion','f3LeerEstadoLocal','f3GuardarEstadoLocal','f3DescubrirContextoV4','f3RegistrarDispositivoRemoto','f3AsegurarSesionRemota',
+  'f5ActualizarConfigRemota','f3DependenciasDetalle','f3HayMaestroPendientePara','f3ReactivarDependenciasPorMaestro','f3GuardarMaestroCanonico','f3EnviarOperacion','f3ActualizarOutbox','f3LeerOutbox',
+  'f3LimpiarConfirmados','f3ProcesarUna','f3ProcesarOutbox','f3PrepararMaestrosShadow','f3Inicializar','f3ReintentarDeadLetters','leerLocalIdb','reemplazarIdbDesdeDb','persistirMetaIdb','persistirCambiosIdb',
+  'confirmarOutboxHasta','guardarBackupLocalIdb','leerLocalF1','adoptarOrigenAnonParaSesion','obtenerNube','obtenerRevisionNube','guardarAtomico','cargar','revisarCambiosNube',
+  'f32PersistirDatoEntrante','f32PersistirConfigEntranteSinCursor','f32PersistirFinalizacion','f32LeerOutbox','f32LeerOutboxEstable','f32FetchPagina','f32FetchComboItems','f32GuardarFilaDiferida',
+  'f32ProcesarFilaRemota','f32PullSpec','f32GuardarConfigDiferida','f32ProcesarConfigRemota','f32PullConfig','f32DrenarDiferidos','f32PullMaestrosV4','f32bFetchPagina','f32bFetchVentaExtras',
+  'f32bFetchCierreExtras','f32bAvanzarOmitida','f32bGuardarAnulacionDiferida','f32bGuardarCierreAjusteDiferido','f32bProcesarFila','f32bDrenarDiferidos','f32bPullSpec','f32PullOperacionesV4',
+  'f32bHayMasMaestrosRemotos','f32bDrenarMaestrosAntesOperaciones','f32bDrenarOperacionesCompleto','f32RecuperarCursoresSiFaltanDatos','f32PullV4','f33ReactivarPausadasLicencia','f33ReactivarCierresListos',
+  'f33ReintentarTodo','f33ReintentarOperacion','f33DescartarOperacion','f33CerrarConExcepcion','f34Marcar','f34CompararOperacion','f5EmitirOReutilizarLease','fiadoPrepararCorreccion',
+  'fiadoAplicarCorreccionServidor','f5GuardarNombreComercioRemoto','obtenerBackupAuto','f52ConsultarTraspasoCaja','subirFotoProducto','rev84RevisarRespuesta','leerFacturaFoto','f43LoadLocalOnly',
+  'f5Inicializar','f6EntrarAplicacion','f6ResolverEntrada','f42PrepararF3ParaPull'];
+test('cada espera de los procesos de datos vuelve a comprobar el contexto',()=>{
+  for(const n of PROTEGIDAS){
+    const f=fuente(n).replace(/\/\/.*$/gm,'');
+    assert.match(f,/const vig=f3Guardia\((?:false)?\)/,n+' fija el contexto al empezar');
+    const sueltas=f.match(/(?<!vig\()\bawait\b[^;]{0,60}/g)||[];assert.deepEqual(sueltas,[],n+' tiene una espera sin control');
+    assert.ok(f.indexOf('f3Guardia(')<f.indexOf('await '),n+' lo fija antes de la primera espera');
+  }
+});
+test('solo f3AbrirSesion y la renovación del token asignan una sesión',()=>{
+  const permitidas=[fuente('f3AbrirSesion')];
+  const asignaciones=[...html.matchAll(/(?<![\w.$]|const |let )sesion=(?!=|null\b)[^;]+;/g)].map(m=>m[0]).filter(x=>!permitidas.some(p=>p.includes(x)));
+  assert.deepEqual(asignaciones,['sesion=nuevaSesion;']);
+});
+
+test('una respuesta tardía se descarta si cambió el usuario, el comercio o la sesión',async()=>{
+  for(const cambio of ["sesion={user:{id:'b'}}","f3Estado.comercioId='cb'","f3Estado={comercioId:'ca'};f3EpocaDatos++","sesion=null"]){
+    const c=contexto(),vig=c.f3Guardia();assert.equal(vig(7),7);vm.runInContext(cambio,c);
+    assert.throws(()=>vig(7),cerrado,cambio);assert.equal(vig.vigente(),false);
+  }
+  const c=contexto(),vig=c.f3Guardia(false);c.f3Estado.comercioId='otro';assert.equal(vig(1),1,'mientras se elige el comercio solo importa la sesión');
+  vm.runInContext('f3EpocaDatos++',c);assert.equal(vig.mismaSesion(),false,'el mismo usuario que reingresa es otra sesión');
+});
+
+test('una fila de otro comercio no se aplica aunque esté guardada como diferida',()=>{
+  const c=contexto();assert.equal(c.f32FilaAjena({comercio_id:'cb'}),true);assert.equal(c.f32FilaAjena({comercio_id:'ca'}),false);assert.equal(c.f32FilaAjena({}),false);
+  assert.throws(()=>c.f32ExigirFilaPropia({comercio_id:'cb'}),cerrado);c.f32ExigirFilaPropia({comercio_id:'ca'});
+});
+
+function base(){
+  const c=contexto({persistenciasIdbPendientes:0,colaPersistenciaIdb:Promise.resolve(),falloGuardadoLocal:false,errores:0,marcarPersistenciaOk(){},marcarPersistenciaError(){c.errores++;}});
+  vm.runInContext(fuente('encolarPersistenciaIdb')+'\n'+fuente('esperarPersistenciaLocal'),c);return c;
+}
+test('un guardado en espera no se escribe en la base del usuario siguiente',async()=>{
+  const c=base(),escrito=[];let seguir;
+  const uno=c.encolarPersistenciaIdb(()=>new Promise(r=>{seguir=r;})).then(()=>escrito.push('uno'));
+  const dos=c.encolarPersistenciaIdb(async()=>{escrito.push('en la base de '+c.sesion.user.id);});
+  await tick();c.sesion={user:{id:'b'}};seguir();await uno;await assert.rejects(dos,cerrado);
+  assert.deepEqual(escrito,['uno']);assert.equal(c.errores,0,'no se informa como falla del dispositivo');assert.equal(c.persistenciasIdbPendientes,0);
+  assert.equal(await c.encolarPersistenciaIdb(async()=>'b guarda'),'b guarda','el usuario siguiente sigue guardando');
+});
+test('cerrar sesión espera los guardados del comercio antes de cambiar',async()=>{
+  const c=base(),orden=[];c.f3CerrarContextoDatos=()=>{orden.push('cierra');c.sesion=null;};
+  vm.runInContext(fuente('f3CerrarSesionDatos')+'\n'+fuente('f3AbrirSesion'),c);c.f61LimpiarAvisoSesion=()=>{};
+  let seguir;c.encolarPersistenciaIdb(()=>new Promise(r=>{seguir=r;})).then(()=>{orden.push('guardó 1');return c.encolarPersistenciaIdb(async()=>orden.push('guardó 2'));});
+  const fin=c.f3AbrirSesion({user:{id:'b'}});await tick();assert.deepEqual(orden,[]);seguir();await fin;
+  assert.deepEqual(orden,['guardó 1','guardó 2','cierra']);assert.equal(c.sesion.user.id,'b');
+  orden.length=0;await c.f3AbrirSesion({user:{id:'b'},access_token:'nuevo'});assert.deepEqual(orden,[],'renovar la misma sesión no cierra nada');
+  c.sesion=null;await c.f3AbrirSesion({user:{id:'c'}});assert.deepEqual(orden,['cierra'],'tras un ingreso fallido también empieza limpio');
+});
+test('una base que termina de abrirse tarde no queda como la actual',async()=>{
+  const pedidos=[],c=contexto({tieneIndexedDB:true,f1Idb:null,f1IdbNombre:'',F1_IDB_VERSION:1,indexedDB:{open:n=>{const r={result:{nombre:n,cerrada:false,close(){this.cerrada=true;}}};pedidos.push(r);return r;}}});
+  vm.runInContext("const nombreIdb=()=>'db-'+(sesion?sesion.user.id:'anon');\n"+fuente('cerrarIdb')+'\n'+fuente('abrirIdb'),c);
+  const a=c.abrirIdb();c.sesion={user:{id:'b'}};const b=c.abrirIdb();
+  pedidos[1].onsuccess();assert.equal((await b).nombre,'db-b');pedidos[0].onsuccess();await assert.rejects(a,cerrado);
+  assert.equal(pedidos[0].result.cerrada,true);assert.equal((await c.abrirIdb()).nombre,'db-b');assert.equal(pedidos.length,2);
+  c.f1Idb=null;const x=c.abrirIdb(),y=c.abrirIdb();pedidos[2].onsuccess();pedidos[3].onsuccess();assert.equal(await x,await y,'dos aperturas juntas comparten una base');
+});
+
+test('cerrar el contexto no deja nada del comercio anterior en memoria',()=>{
+  const llamadas=[],c=vm.createContext({sesion:{user:{id:'a'}},db:{productos:[1]},f3Estado:{comercioId:'ca',pull:{diferidos:{config:{}}}},snapshotLocal:{},ultimaNubeDb:{},revisionNube:9,cambioLocalSeq:4,pendienteSubir:true,ultimaSync:'x',
+    tGuardar:1,f3Timer:2,f5AuthorityTimer:3,f3ContextoServidorVerificado:true,f3OpsPendientesEnGuardar:[1],f3DrainPendiente:true,f3DrainPendienteAllowHidden:true,f32RevisionLocalInicialScope:'a',f32RecuperacionReplay:true,
+    f3Procesando:true,f32Procesando:true,f32Descargando:true,f32EsperaLecturaAgotada:true,sincronizando:true,guardando:true,f33ProcesandoLicencia:true,f5AuthorityBusy:true,f34Escaneando:true,
+    ticket:[1],clienteFiado:'c',recibido:'9',pagoMixto:[1],ventaEnProceso:true,fiadoCobroPendiente:{},fiadoAvisoCobro:{},fiadoCorreccionActiva:true,cierreConteoPendienteUX:{},cierreEnProceso:true,
+    stockAjustePendienteUX:{},stockAjusteAvisoUX:{},facturaIA:{},revisionFactura:[1],compraFacturaEnPersistencia:true,compraFacturaCajaAntes:{},f5GestionEmpleados:{items:[1]},
+    clearTimeout:x=>llamadas.push(x),clearInterval:x=>llamadas.push(x),f32DetenerPull:()=>llamadas.push('pull'),cerrarIdb:()=>llamadas.push('idb'),VACIA:()=>({productos:[]}),f3EstadoInicial:()=>({comercioId:null}),
+    window:{MiComercioF43:{olvidarContexto:()=>llamadas.push('f43')}}});
+  vm.runInContext(fuente('f3CerrarContextoDatos'),c);const antes=c.f3ContextoDatos();c.f3CerrarContextoDatos();
+  assert.notEqual(c.f3ContextoDatos(),antes);assert.deepEqual(llamadas,[1,2,3,'pull','f43','idb']);
+  for(const n of ['sesion','snapshotLocal','ultimaNubeDb','ultimaSync','tGuardar','f3Timer','f5AuthorityTimer','fiadoCobroPendiente','fiadoAvisoCobro','cierreConteoPendienteUX','stockAjustePendienteUX','stockAjusteAvisoUX','facturaIA','compraFacturaCajaAntes'])assert.equal(c[n],null,n);
+  for(const n of ['pendienteSubir','f3ContextoServidorVerificado','f3DrainPendiente','f3DrainPendienteAllowHidden','f32RecuperacionReplay','f3Procesando','f32Procesando','f32Descargando','f32EsperaLecturaAgotada','sincronizando','guardando','f33ProcesandoLicencia','f5AuthorityBusy','f34Escaneando','ventaEnProceso','fiadoCorreccionActiva','cierreEnProceso','compraFacturaEnPersistencia'])assert.equal(c[n],false,n);
+  for(const n of ['ticket','pagoMixto','revisionFactura','f3OpsPendientesEnGuardar'])assert.equal(c[n].length,0,n);
+  assert.equal(c.db.productos.length+c.f5GestionEmpleados.items.length+c.revisionNube+c.cambioLocalSeq,0);assert.equal(c.f3Estado.comercioId,null);
+});
+
+test('la subida anterior a V4 no toca al comercio siguiente',async()=>{
+  for(const falla of [false,true]){
+    let soltar;const escrito=[],c=contexto({sb:{},enLinea:true,f61SesionCerrada:false,compraFacturaEnPersistencia:false,db:{de:'a'},revisionNube:3,cambioLocalSeq:1,pendienteSubir:true,sincronizando:false,guardando:false,ultimaNubeDb:null,snapshotLocal:null,ultimaSync:null,
+      esperarPersistenciaLocal:async()=>true,pintarFoot(){},guardarAtomico:()=>new Promise((r,n)=>{soltar=()=>falla?n(new Error('revision conflict')):r(4);}),
+      confirmarOutboxHasta:async()=>escrito.push('cola'),guardarLocal:async()=>escrito.push('local'),obtenerNube:async()=>({db:{de:'a'},revision:8}),migrarFormaDb:x=>x,mezclarBases:()=>({de:'mezcla'}),aviso:t=>escrito.push(t),render(){},deepCopy:x=>x,setTimeout:()=>escrito.push('reintento'),clearTimeout(){},tGuardar:null});
+    vm.runInContext(fuente('subirALaNube'),c);const p=c.subirALaNube();for(let i=0;i<5;i++)await tick();
+    vm.runInContext("f3EpocaDatos++;sesion={user:{id:'b'}};f3Estado={comercioId:'cb'};db={de:'b'};revisionNube=20;sincronizando=true",c);
+    soltar();assert.equal(await p,false);assert.equal(c.revisionNube,20);assert.equal(c.db.de,'b');assert.deepEqual(escrito,[]);assert.equal(c.sincronizando,true,'no apaga la subida del comercio abierto');
+  }
+});
+
+test('si otra pestaña ingresa con otro usuario, esta deja de sincronizar',async()=>{
+  const a=html.indexOf('let f61SesionCerrada='),b=html.indexOf('let revisionNube=0;',a);let evento;
+  const c=contexto({queueMicrotask,sb:{auth:{onAuthStateChange:f=>{evento=f;}}},pintarFoot(){}});vm.runInContext(html.slice(a,b)+';this.cerrada=()=>f61SesionCerrada;',c);
+  evento('TOKEN_REFRESHED',{user:{id:'a'},access_token:'n'});assert.equal(c.cerrada(),false);assert.equal(c.sesion.access_token,'n');
+  evento('SIGNED_IN',{user:{id:'b'}});assert.equal(c.cerrada(),true);assert.equal(c.sesion.user.id,'a','los datos en pantalla siguen siendo de su dueño');
+});
+
+assert.ok(bloque.includes('f3Guardia'));

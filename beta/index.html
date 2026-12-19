@@ -1258,8 +1258,8 @@ body:has(.ov.reader-v2) #mcLectorLaboratorio{display:none!important}
 const MICOMERCIO_BUILD=Object.freeze({
   version:'6.0.0-f6-rc2',
   phase:'F6',
-  packageRevision:118,
-  packageEdition:'2026-12-15-rev118-integracion-r2',
+  packageRevision:124,
+  packageEdition:'2026-12-19-rev124-aislamiento-r1',
   baseBuild:'5.0.0-f5-rc2',
   projectionContract:'f5-projection-v1',
   configContract:'11-canonical+6-legacy-only',
@@ -1466,7 +1466,7 @@ if(sb)sb.auth.onAuthStateChange((event,nuevaSesion)=>{
   else if((event==='SIGNED_IN'||event==='TOKEN_REFRESHED')&&nuevaSesion&&sesion&&nuevaSesion.user?.id===sesion.user?.id){
     sesion=nuevaSesion;
     if(f61SesionCerrada)f61LimpiarAvisoSesion();
-  }
+  }else if((event==='SIGNED_IN'||event==='TOKEN_REFRESHED')&&nuevaSesion&&sesion)f61MarcarSesionCerrada();
 });
 let revisionNube=0;
 let snapshotLocal=null;
@@ -1897,31 +1897,33 @@ function f5MembresiaActual(){
 function f5RolActual(){const m=f5MembresiaActual();return String(m&&m.rol||'');}
 function f5ManifestActual(){const s=f5Estado();return s&&s.projection&&s.projection.manifest||null;}
 async function f5ValidarCoberturaServidor(manifest,compared){
+  const vig=f3Guardia();
   const m=f5MembresiaActual();
   if(!m||!f3Estado.comercioId||!f3Estado.deviceUuid)throw new Error('F5_PROJECTION_CONTEXT_REQUIRED');
-  const r=await sb.rpc('f5_validar_cobertura_proyeccion',{
+  const r=vig(await sb.rpc('f5_validar_cobertura_proyeccion',{
     p_comercio_id:f3Estado.comercioId,p_device_id:f3Estado.deviceUuid,
     p_contract_version:F5_PROJECTION_CONTRACT,p_permission_version:Number(m.permission_version)||0,
     p_manifest:manifest,p_compared:compared
-  });
+  }));
   if(r&&r.error)throw new Error(r.error.message||r.error.code||'F34_COVERAGE_FAILURE');
   if(!(r&&r.data&&r.data.status==='PASS'))throw new Error('F34_COVERAGE_FAILURE');
   return r.data;
 }
 async function f5RefrescarProyeccion(){
+  const vig=f3Guardia();
   const m=f5MembresiaActual();
   if(!m||!sb||!sesion)throw new Error('F5_PROJECTION_CONTEXT_REQUIRED');
-  const r=await sb.rpc('f5_obtener_proyeccion',{
+  const r=vig(await sb.rpc('f5_obtener_proyeccion',{
     p_comercio_id:f3Estado.comercioId,p_device_id:f3Estado.deviceUuid,
     p_contract_version:F5_PROJECTION_CONTRACT,p_permission_version:Number(m.permission_version)||0
-  });
+  }));
   if(r&&r.error)throw new Error(`F5_PROJECTION:${r.error.message||r.error.code||'query'}`);
   const manifest=r&&r.data&&r.data.manifest;
   const local=f5ProjectionCoverage(manifest,manifest&&manifest.collections);
-  const coverage=await f5ValidarCoberturaServidor(manifest,manifest.collections);
+  const coverage=vig(await f5ValidarCoberturaServidor(manifest,manifest.collections));
   const current=f5Estado();
   f5ReemplazarEstado({...current,projection:{manifest,coverage,local,serverTime:r.data.server_time,checkedAt:new Date().toISOString()}});
-  await f3GuardarEstadoLocal();
+  vig(await f3GuardarEstadoLocal());
   return {manifest,coverage,local};
 }
 
@@ -1965,27 +1967,29 @@ function f3FormaV4(forma,{egreso=false}={}){
 function f3LimpiarError(){f3Estado.ultimoError=null;f3Estado.updatedAt=new Date().toISOString();}
 
 async function f3LeerEstadoLocal(){
+  const vig=f3Guardia(false);
   if(!tieneIndexedDB) return f3Estado;
   try{
-    const d=await abrirIdb();
+    const d=vig(await abrirIdb());
     const tx=d.transaction(F1_META_STORE,'readonly');
-    const row=await idbReq(tx.objectStore(F1_META_STORE).get(F3_META_KEY));
-    await idbTx(tx);
+    const row=vig(await idbReq(tx.objectStore(F1_META_STORE).get(F3_META_KEY)));
+    vig(await idbTx(tx));
     if(row&&row.value){
       f3Estado={...f3EstadoInicial(),...row.value,deviceUuid:row.value.deviceUuid||f3DeviceUuid(row.value.comercioId||'anon')};
     }
-  }catch(e){console.warn('F3: no se pudo leer estado local',e);}
+  }catch(e){vig();console.warn('F3: no se pudo leer estado local',e);}
   if(!f3ShadowSolicitado()) f3Estado.modo='off';
   return f3Estado;
 }
 async function f3GuardarEstadoLocal(){
+  const vig=f3Guardia(false);
   if(!tieneIndexedDB) return false;
   f3Estado.updatedAt=new Date().toISOString();
   return encolarPersistenciaIdb(async()=>{
-    const d=await abrirIdb();
+    const d=vig(await abrirIdb());
     const tx=d.transaction(F1_META_STORE,'readwrite');
     f3PersistirEstadoEnTx(tx);
-    await idbTx(tx); return true;
+    vig(await idbTx(tx)); return true;
   });
 }
 function f3PersistirEstadoEnTx(tx,confirmandoCompra=false){
@@ -2007,11 +2011,12 @@ function f3ElegirCajaV4(cajas,guardadaId,cajasAsignadas){
 }
 
 async function f3DescubrirContextoV4(){
+  const vig=f3Guardia(false);
   f3ContextoServidorVerificado=false;
   if(!(sb&&sesion&&enLinea)) return false;
-  const {data:miembros,error:errM}=await sb.from('comercio_miembros')
+  const {data:miembros,error:errM}=vig(await sb.from('comercio_miembros')
     .select('comercio_id,rol,permisos,activo')
-    .eq('user_id',sesion.user.id).eq('activo',true);
+    .eq('user_id',sesion.user.id).eq('activo',true));
   if(errM){
     // Un proyecto todavía v3 puede no tener las tablas F2. No lo convertimos en error operativo.
     const msg=String(errM.message||errM);
@@ -2025,34 +2030,34 @@ async function f3DescubrirContextoV4(){
   if(!miembro&&miembros.length===1) miembro=miembros[0];
   if(!miembro){
     f3SetError('F3_COMERCIO_AMBIGUO');
-    await f3GuardarEstadoLocal();
+    vig(await f3GuardarEstadoLocal());
     return false;
   }
 
-  const {data:comercio,error:errC}=await sb.from('comercios')
+  const {data:comercio,error:errC}=vig(await sb.from('comercios')
     .select('id,nombre,architecture_version,schema_version')
-    .eq('id',miembro.comercio_id).single();
+    .eq('id',miembro.comercio_id).single());
   if(errC) throw errC;
 
-  const {data:cajas,error:errCaja}=await sb.from('cajas')
+  const {data:cajas,error:errCaja}=vig(await sb.from('cajas')
     .select('id,codigo,nombre,activa').eq('comercio_id',miembro.comercio_id).eq('activa',true).is('deleted_at',null)
-    .order('codigo',{ascending:true});
+    .order('codigo',{ascending:true}));
   if(errCaja) throw errCaja;
   let guardada=null;
-  try{guardada=localStorage.getItem(F3_CAJA_KEY_PREFIX+miembro.comercio_id);}catch(e){}
+  try{guardada=localStorage.getItem(F3_CAJA_KEY_PREFIX+miembro.comercio_id);}catch(e){vig();}
   let caja=f3ElegirCajaV4(cajas,f3Estado.cajaId||guardada,[]);
   if(!caja&&(cajas||[]).length>1){
-    const {data:devices,error:errD}=await sb.from('comercio_dispositivos')
+    const {data:devices,error:errD}=vig(await sb.from('comercio_dispositivos')
       .select('caja_id')
       .eq('comercio_id',miembro.comercio_id)
       .eq('user_id',sesion.user.id)
-      .is('revoked_at',null);
+      .is('revoked_at',null));
     if(errD)throw errD;
     caja=f3ElegirCajaV4(cajas,null,(devices||[]).map(d=>d&&d.caja_id));
   }
   if(!caja){
     f3SetError((cajas||[]).length?'F3_CAJA_AMBIGUA':'F3_SIN_CAJA');
-    await f3GuardarEstadoLocal();
+    vig(await f3GuardarEstadoLocal());
     return false;
   }
 
@@ -2065,21 +2070,22 @@ async function f3DescubrirContextoV4(){
     updatedAt:new Date().toISOString()
   };
   f3ContextoServidorVerificado=true;
-  try{localStorage.setItem(F3_CAJA_KEY_PREFIX+miembro.comercio_id,caja.id);}catch(e){}
-  await f3GuardarEstadoLocal();
+  try{localStorage.setItem(F3_CAJA_KEY_PREFIX+miembro.comercio_id,caja.id);}catch(e){vig();}
+  vig(await f3GuardarEstadoLocal());
   return true;
 }
 
 async function f3SeleccionarCaja(cajaId){
+  const vig=f3Guardia(false);
   if(!(sb&&sesion&&enLinea)) throw new Error('F3_REQUIERE_CONEXION');
-  if(!f3Estado.comercioId) await f3DescubrirContextoV4();
-  const {data,error}=await sb.from('cajas').select('id,codigo,nombre,activa')
-    .eq('comercio_id',f3Estado.comercioId).eq('id',cajaId).eq('activa',true).is('deleted_at',null).maybeSingle();
+  if(!f3Estado.comercioId) vig(await f3DescubrirContextoV4());
+  const {data,error}=vig(await sb.from('cajas').select('id,codigo,nombre,activa')
+    .eq('comercio_id',f3Estado.comercioId).eq('id',cajaId).eq('activa',true).is('deleted_at',null).maybeSingle());
   if(error) throw error;
   if(!data) throw new Error('F3_CAJA_INVALIDA');
   f3Estado.cajaId=data.id;f3Estado.cajaCodigo=data.codigo||'';f3Estado.cajaNombre=data.nombre||'';f3Estado.session=null;
-  try{localStorage.setItem(F3_CAJA_KEY_PREFIX+f3Estado.comercioId,data.id);}catch(e){}
-  await f3GuardarEstadoLocal();
+  try{localStorage.setItem(F3_CAJA_KEY_PREFIX+f3Estado.comercioId,data.id);}catch(e){vig();}
+  vig(await f3GuardarEstadoLocal());
   return clonarLocal(f3Estado);
 }
 
@@ -2170,13 +2176,14 @@ function f3NormalizarFondoPoscierreAntiguo(){
 }
 
 async function f3RegistrarDispositivoRemoto(ctx=null){
+  const vig=f3Guardia();
   const c=ctx||{};
   const comercioId=c.comercioId||f3Estado.comercioId;
   const cajaId=c.cajaId||f3Estado.cajaId;
   const deviceUuid=c.deviceId||f3Estado.deviceUuid;
   if(!(sb&&sesion&&enLinea&&comercioId&&cajaId&&f3EsUuid(deviceUuid))) return false;
   const op=`device-register:${deviceUuid}`;
-  const {data,error}=await sb.rpc('registrar_dispositivo_v4',{
+  const {data,error}=vig(await sb.rpc('registrar_dispositivo_v4',{
     p_operation_id:op,
     p_comercio_id:comercioId,
     p_device_id:deviceUuid,
@@ -2184,12 +2191,13 @@ async function f3RegistrarDispositivoRemoto(ctx=null){
     p_caja_id:cajaId,
     p_schema_version:F3_SCHEMA_VERSION,
     p_payload_version:F3_PAYLOAD_VERSION
-  });
+  }));
   if(error) throw error;
   return data||true;
 }
 
 async function f3AsegurarSesionRemota(sessionSnap,opCtx=null){
+  const vig=f3Guardia();
   if(!sessionSnap||!sessionSnap.id) throw new Error('F3_SESION_LOCAL_FALTANTE');
   const c=opCtx||{};
   const comercioId=c.comercioId||f3Estado.comercioId;
@@ -2202,7 +2210,7 @@ async function f3AsegurarSesionRemota(sessionSnap,opCtx=null){
   // El lease ya prueba que el dispositivo fue registrado. No renovamos ese alta
   // durante el drenaje: una baja posterior de la persona no debe impedir que el
   // servidor acepte operaciones históricas capturadas bajo autoridad válida.
-  const {data,error}=await sb.rpc('abrir_sesion_caja_v4',{
+  const {data,error}=vig(await sb.rpc('abrir_sesion_caja_v4',{
     p_operation_id:`open-session:${ids.segmentId}`,
     p_comercio_id:comercioId,
     p_payload:{
@@ -2219,7 +2227,7 @@ async function f3AsegurarSesionRemota(sessionSnap,opCtx=null){
       permission_version:lease.permission_version,contract_version:lease.contract_version||1,
       created_at:lease.created_at||c.createdAt
     }
-  });
+  }));
   if(error) throw error;
   const result=data||{};
   const rootId=String(result.sesion_id||ids.rootId),segmentId=String(result.session_segment_id||ids.segmentId);
@@ -2487,18 +2495,19 @@ function f5SepararConfigPayload(payload){
 }
 /* F5_CONFIG_CONTRACT_END */
 async function f5ActualizarConfigRemota(payload,comercioId=f3Estado.comercioId){
+  const vig=f3Guardia();
   if(!(sb&&comercioId)) throw new Error('F5_CONFIG_REQUIERE_CONTEXTO');
   const partes=f5SepararConfigPayload(payload);
   if(Object.keys(partes.operativa).length){
-    const {error}=await sb.rpc('f5_actualizar_config_operativa',{p_comercio_id:comercioId,p_patch:partes.operativa});
+    const {error}=vig(await sb.rpc('f5_actualizar_config_operativa',{p_comercio_id:comercioId,p_patch:partes.operativa}));
     if(error) throw error;
   }
   if(Object.keys(partes.privilegiada).length){
-    const {error}=await sb.rpc('f5_actualizar_config_privilegiada',{p_comercio_id:comercioId,p_patch:partes.privilegiada});
+    const {error}=vig(await sb.rpc('f5_actualizar_config_privilegiada',{p_comercio_id:comercioId,p_patch:partes.privilegiada}));
     if(error) throw error;
   }
   if(f3RolServidorAdmin()&&(Object.prototype.hasOwnProperty.call(payload,'maneja_turnos')||Object.prototype.hasOwnProperty.call(payload,'aviso_turno_horas'))){
-    const {error}=await sb.rpc('f31_actualizar_preferencias_turno',{p_comercio_id:comercioId,p_maneja_turnos:payload.maneja_turnos===true,p_aviso_horas:Number(payload.aviso_turno_horas)||8});
+    const {error}=vig(await sb.rpc('f31_actualizar_preferencias_turno',{p_comercio_id:comercioId,p_maneja_turnos:payload.maneja_turnos===true,p_aviso_horas:Number(payload.aviso_turno_horas)||8}));
     if(error)throw error;
   }
   return {ok:true};
@@ -2538,26 +2547,29 @@ function f3OperacionReversionEgreso(e){
   return f3NuevaOperacion('reversar_egreso_v4',{id:f3Uuid(),egreso_id:e._v4id,caja_sesion_id:ses.id,device_id:f3Estado.deviceUuid,motivo:`Eliminación local de egreso: ${e.motivo||''}`,occurred_at_device:new Date().toISOString()},{session:ses});
 }
 async function f3DependenciasDetalle(op){
+  const vig=f3Guardia();
   const faltan=[];const d=op.dependencias||{};
   for(const [tabla,ids0] of Object.entries(d)){
     const ids=[...new Set((ids0||[]).filter(f3EsUuid))]; if(!ids.length) continue;
-    const {data,error}=await sb.from(tabla).select('id').eq('comercio_id',op.comercioId).in('id',ids); if(error) throw error;
+    const {data,error}=vig(await sb.from(tabla).select('id').eq('comercio_id',op.comercioId).in('id',ids)); if(error) throw error;
     const got=new Set((data||[]).map(x=>x.id)); ids.filter(id=>!got.has(id)).forEach(id=>faltan.push({tabla,id}));
   }
   return {ok:faltan.length===0,faltan};
 }
 async function f3HayMaestroPendientePara(faltan,comercioId){
+  const vig=f3Guardia();
   if(!faltan||!faltan.length) return false;
   const ids=new Set(faltan.map(x=>x.id));
-  const all=await f3LeerOutbox();
+  const all=vig(await f3LeerOutbox());
   return all.some(o=>o.comercioId===comercioId&&String(o.operationType||'').startsWith('maestro_')&&ids.has(o.entityId)&&!['confirmado_v4','dead_letter_v4','esperando_excepcion_v4','bloqueada_v4'].includes(o.estado));
 }
 async function f3ReactivarDependenciasPorMaestro(masterOp){
+  const vig=f3Guardia();
   if(!masterOp||!masterOp.entityId) return 0;
   return encolarPersistenciaIdb(async()=>{
-    const d=await abrirIdb();const tx=d.transaction(F1_OUTBOX_STORE,'readwrite');const os=tx.objectStore(F1_OUTBOX_STORE);const all=await idbReq(os.getAll());let n=0;
+    const d=vig(await abrirIdb());const tx=d.transaction(F1_OUTBOX_STORE,'readwrite');const os=tx.objectStore(F1_OUTBOX_STORE);const all=vig(await idbReq(os.getAll()));let n=0;
     all.forEach(o=>{if(o.comercioId!==masterOp.comercioId||o.estado!=='esperando_dependencia_v4')return;const deps=o.dependencias||{};const hit=Object.values(deps).some(a=>(a||[]).includes(masterOp.entityId));if(hit){o.estado='pendiente_v4';o.nextAttemptAt=null;o.ultimoError='F3_DEPENDENCIA_REACTIVADA';os.put(o);n++;}});
-    await idbTx(tx);return n;
+    vig(await idbTx(tx));return n;
   });
 }
 function f3MarcarRecuperacionMaestro(op){
@@ -2567,13 +2579,14 @@ function f3MarcarRecuperacionMaestro(op){
   if(!op.recuperacionMaestro&&(legacy||op.f33&&op.f33.reintentadoAt))op.recuperacionMaestro={origen:legacy?'legacy_23505':'f33'};
 }
 async function f3GuardarMaestroCanonico(op,tabla,row){
+  const vig=f3Guardia();
   const cid=String(op.comercioId||''),id=String(row&&row.id||'');
   if(!cid||!id||String(row&&row.comercio_id||'')!==cid)throw new Error('F3_MAESTRO_IDENTIDAD_INVALIDA');
   // Solo recuperación: nunca convertir el reloj de otra caja en una regla que
   // descarte ediciones nuevas. La marca ya persiste fuera del payload original.
   const recuperada=!!(op.recuperacionMaestro||op.f33&&op.f33.reintentadoAt);
   const buscar=async()=>{
-    const {data,error}=await sb.from(tabla).select('id,legacy_id,updated_at_device,updated_at_server,deleted_at').eq('comercio_id',cid).eq('id',id).maybeSingle();
+    const {data,error}=vig(await sb.from(tabla).select('id,legacy_id,updated_at_device,updated_at_server,deleted_at').eq('comercio_id',cid).eq('id',id).maybeSingle());
     if(error)throw error;return data;
   };
   const superada=async actual=>{
@@ -2581,7 +2594,7 @@ async function f3GuardarMaestroCanonico(op,tabla,row){
     if(actual.deleted_at)return {id,superada:true,razon:'borrado_remoto'};
     const seq=Number(op.localSeq)||0;
     if(seq>0&&op.deviceId){
-      const posterior=(await f3LeerOutbox()).find(o=>o.estado==='confirmado_v4'&&o.comercioId===op.comercioId&&o.deviceId===op.deviceId&&o.operationType===op.operationType&&String(o.entityId||'')===String(op.entityId||id)&&Number(o.localSeq)>seq);
+      const posterior=(vig(await f3LeerOutbox())).find(o=>o.estado==='confirmado_v4'&&o.comercioId===op.comercioId&&o.deviceId===op.deviceId&&o.operationType===op.operationType&&String(o.entityId||'')===String(op.entityId||id)&&Number(o.localSeq)>seq);
       if(posterior)return {id,superada:true,razon:'orden_local_confirmado',operationIdPosterior:posterior.operationId};
     }
     // Compatibilidad con las operaciones de REV111: no guardaban versión base.
@@ -2591,7 +2604,7 @@ async function f3GuardarMaestroCanonico(op,tabla,row){
     return remota>fecha?{id,superada:true,razon:'edicion_remota_posterior',fechaRemota:actual.updated_at_device||actual.updated_at_server}:null;
   };
   const actualizar=async actual=>{
-    const yaSuperada=await superada(actual);if(yaSuperada)return yaSuperada;
+    const yaSuperada=vig(await superada(actual));if(yaSuperada)return yaSuperada;
     // Estas identidades pertenecen a la fila del servidor, también al recuperar
     // payloads antiguos que llevaban el ID local v4:<uuid> como legacy_id.
     const cambios={...row};delete cambios.id;delete cambios.comercio_id;delete cambios.legacy_id;
@@ -2600,49 +2613,74 @@ async function f3GuardarMaestroCanonico(op,tabla,row){
       for(const campo of ['updated_at_device','updated_at_server'])q=actual[campo]==null?q.is(campo,null):q.eq(campo,actual[campo]);
       q=q.is('deleted_at',null);
     }
-    const {data,error}=await q.select('id').maybeSingle();
+    const {data,error}=vig(await q.select('id').maybeSingle());
     if(error)throw error;
     if(!data||String(data.id)!==id){
       // Releer una sola vez: otra edición/borrado pudo llegar entre SELECT y
       // UPDATE. Un cero por permisos sigue siendo un error, no una confirmación.
-      if(recuperada){const ahora=await buscar(),r=ahora&&await superada(ahora);if(r)return r;}
+      if(recuperada){const ahora=vig(await buscar()),r=ahora&&vig(await superada(ahora));if(r)return r;}
       throw new Error('F3_MAESTRO_ACTUALIZACION_NO_CONFIRMADA');
     }
     return {id};
   };
-  const actual=await buscar();if(actual)return actualizar(actual);
+  const actual=vig(await buscar());if(actual)return actualizar(actual);
   // Una fila descargada no se convierte en un alta si desapareció o dejó de
   // ser visible. Las altas locales normales sí conservan su legacy legítimo.
   if(!row.legacy_id||String(row.legacy_id)==='v4:'+id)throw new Error('F3_MAESTRO_CANONICO_AUSENTE');
-  const {data,error}=await sb.from(tabla).insert(row).select('id').single();
+  const {data,error}=vig(await sb.from(tabla).insert(row).select('id').single());
   if(error){
     // Carrera entre lectura e inserción: recuperar solo si ahora puede leerse
     // esa misma identidad dentro del comercio. Nunca reubicar una fila ajena.
-    if(f3CodigoError(error)==='23505'&&f3EsExcepcionManual(error,op)){const encontrada=await buscar();if(encontrada)return actualizar(encontrada);}
+    if(f3CodigoError(error)==='23505'&&f3EsExcepcionManual(error,op)){const encontrada=vig(await buscar());if(encontrada)return actualizar(encontrada);}
     throw error;
   }
   if(!data||String(data.id)!==id)throw new Error('F3_MAESTRO_ACTUALIZACION_NO_CONFIRMADA');
   return {id};
 }
 async function f3EnviarOperacion(op){
+  const vig=f3Guardia();
   const t=op.operationType,p=op.payload,cid=op.comercioId;
   if(t==='maestro_producto_upsert_v4')return f3GuardarMaestroCanonico(op,'productos',p);
   if(t==='maestro_cliente_upsert_v4')return f3GuardarMaestroCanonico(op,'clientes',p);
   if(t==='maestro_promocion_upsert_v4')return f3GuardarMaestroCanonico(op,'promociones',p);
   if(t==='maestro_combo_upsert_v4'){
     if(!Array.isArray(p.items||[])||(p.items||[]).some(x=>String(x.comercio_id)!==String(cid)||String(x.combo_id)!==String(p.row.id)))throw new Error('F3_MAESTRO_IDENTIDAD_INVALIDA');
-    const cabecera=await f3GuardarMaestroCanonico(op,'combos',p.row);if(cabecera.superada)return cabecera;
-    const {error:e2}=await sb.from('combo_items').delete().eq('comercio_id',cid).eq('combo_id',p.row.id);if(e2)throw e2;
-    if((p.items||[]).length){const {error:e3}=await sb.from('combo_items').insert(p.items);if(e3)throw e3;}
+    const cabecera=vig(await f3GuardarMaestroCanonico(op,'combos',p.row));if(cabecera.superada)return cabecera;
+    const {error:e2}=vig(await sb.from('combo_items').delete().eq('comercio_id',cid).eq('combo_id',p.row.id));if(e2)throw e2;
+    if((p.items||[]).length){const {error:e3}=vig(await sb.from('combo_items').insert(p.items));if(e3)throw e3;}
     return {id:p.row.id};
   }
-  if(t==='maestro_config_upsert_v4'){await f5ActualizarConfigRemota(p,cid);return {id:cid};}
+  if(t==='maestro_config_upsert_v4'){vig(await f5ActualizarConfigRemota(p,cid));return {id:cid};}
   if(/^maestro_(producto|cliente|combo|promocione|promocion)_delete_v4$/.test(t)){
     const tabla=t.includes('producto_')?'productos':t.includes('cliente_')?'clientes':t.includes('combo_')?'combos':'promociones';
-    const {error}=await sb.from(tabla).update({deleted_at:p.deleted_at||new Date().toISOString()}).eq('comercio_id',cid).eq('id',p.id);if(error)throw error;return {id:p.id,deleted:true};
+    const {error}=vig(await sb.from(tabla).update({deleted_at:p.deleted_at||new Date().toISOString()}).eq('comercio_id',cid).eq('id',p.id));if(error)throw error;return {id:p.id,deleted:true};
   }
-  const {data,error}=await sb.rpc(t,{p_operation_id:op.operationId,p_comercio_id:cid,p_payload:p});if(error)throw error;return data;
+  const {data,error}=vig(await sb.rpc(t,{p_operation_id:op.operationId,p_comercio_id:cid,p_payload:p}));if(error)throw error;return data;
 }
+
+/* CONTEXTO DE DATOS (REV124)
+   Cada proceso asíncrono pertenece al usuario, al comercio y al período de sesión en que empezó.
+   Al cerrar sesión ese período termina: lo que vuelva tarde se descarta antes de tocar la pantalla,
+   la base local, la cola o el servidor. Las operaciones siguen en la cola de su dueño. */
+let f3EpocaDatos=0;
+function f3IdentidadDatos(){return JSON.stringify([f3EpocaDatos,typeof sesion!=='undefined'&&sesion&&sesion.user&&sesion.user.id||'']);}
+function f3ContextoDatos(){return JSON.stringify([f3IdentidadDatos(),typeof f3Estado!=='undefined'&&f3Estado&&f3Estado.comercioId||'']);}
+function f3EsCambioContexto(e){return !!e&&e.code==='F3_CONTEXTO_CERRADO';}
+function f3ErrorContexto(){const e=new Error('F3_CONTEXTO_CERRADO');e.code='F3_CONTEXTO_CERRADO';return e;}
+// vig(valor) devuelve el valor si el contexto sigue abierto y corta el proceso si cambió.
+// Con comercio=false solo mira usuario y sesión: sirve mientras todavía se está eligiendo el comercio.
+function f3Guardia(comercio=true){
+  const leer=comercio?f3ContextoDatos:f3IdentidadDatos,inicial=leer(),epoca=f3EpocaDatos;
+  const vig=valor=>{if(leer()!==inicial)throw f3ErrorContexto();return valor;};
+  vig.vigente=()=>leer()===inicial;
+  // Los indicadores de "proceso en curso" solo los apaga la misma sesión que los encendió.
+  vig.mismaSesion=()=>epoca===f3EpocaDatos;
+  return vig;
+}
+// Una fila de otro comercio nunca se aplica, aunque haya quedado guardada como diferida.
+function f32FilaAjena(row){return !!(row&&row.comercio_id&&f3Estado.comercioId&&String(row.comercio_id)!==String(f3Estado.comercioId));}
+function f32ExigirFilaPropia(row){if(f32FilaAjena(row))throw f3ErrorContexto();}
+/* FIN CONTEXTO DE DATOS */
 
 /* C02: control de red compartido; pausa en memoria, sin cambiar IDs ni estados de negocio. */
 let f3SyncRed={scope:'',fallos:0,hasta:0,motivo:'',pausas:0,requiereSondeo:false,exitosOk:0,ultimoExito:null};
@@ -2741,24 +2779,28 @@ function f3MarcarCierreConfirmado(op){
 }
 
 async function f3ActualizarOutbox(op){
+  const vig=f3Guardia();
   return encolarPersistenciaIdb(async()=>{
-    const d=await abrirIdb();const tx=d.transaction(F1_OUTBOX_STORE,'readwrite');tx.objectStore(F1_OUTBOX_STORE).put(clonarLocal(op));await idbTx(tx);return true;
+    const d=vig(await abrirIdb());const tx=d.transaction(F1_OUTBOX_STORE,'readwrite');tx.objectStore(F1_OUTBOX_STORE).put(clonarLocal(op));vig(await idbTx(tx));return true;
   });
 }
 async function f3LeerOutbox(){
+  const vig=f3Guardia(false);
   if(!tieneIndexedDB) return [];
-  const d=await abrirIdb();const tx=d.transaction(F1_OUTBOX_STORE,'readonly');const all=await idbReq(tx.objectStore(F1_OUTBOX_STORE).getAll());await idbTx(tx);return all||[];
+  const d=vig(await abrirIdb());const tx=d.transaction(F1_OUTBOX_STORE,'readonly');const all=vig(await idbReq(tx.objectStore(F1_OUTBOX_STORE).getAll()));vig(await idbTx(tx));return all||[];
 }
 async function f3LimpiarConfirmados(){
+  const vig=f3Guardia();
   return encolarPersistenciaIdb(async()=>{
-    const d=await abrirIdb();const tx=d.transaction(F1_OUTBOX_STORE,'readwrite');const os=tx.objectStore(F1_OUTBOX_STORE);const all=await idbReq(os.getAll());const corte=Date.now()-F3_CONFIRM_RETENTION_MS;
+    const d=vig(await abrirIdb());const tx=d.transaction(F1_OUTBOX_STORE,'readwrite');const os=tx.objectStore(F1_OUTBOX_STORE);const all=vig(await idbReq(os.getAll()));const corte=Date.now()-F3_CONFIRM_RETENTION_MS;
     const anteriores=all.filter(o=>String(o.operationType||'').startsWith('maestro_')&&!['confirmado_v4','descartada_v4'].includes(o.estado));
     const evidenciaNecesaria=o=>o.deviceId&&Number(o.localSeq)>0&&anteriores.some(a=>a.comercioId===o.comercioId&&a.deviceId===o.deviceId&&a.operationType===o.operationType&&a.entityId===o.entityId&&Number(a.localSeq)>0&&Number(a.localSeq)<Number(o.localSeq));
-    all.forEach(o=>{if(o.estado==='confirmado_v4'&&!(o.resultado&&o.resultado.superada)&&!evidenciaNecesaria(o)&&Date.parse(o.confirmedAt||o.createdAt||0)<corte)os.delete(o.operationId);});await idbTx(tx);return true;
+    all.forEach(o=>{if(o.estado==='confirmado_v4'&&!(o.resultado&&o.resultado.superada)&&!evidenciaNecesaria(o)&&Date.parse(o.confirmedAt||o.createdAt||0)<corte)os.delete(o.operationId);});vig(await idbTx(tx));return true;
   });
 }
 
 async function f3ProcesarUna(op){
+  const vig=f3Guardia();
   if(!f3Activo()||!enLinea) return false;
   if(op.estado==='bloqueada_v4'||op.estado==='dead_letter_v4'||op.estado==='pausado_licencia_v4'||op.estado==='confirmado_v4') return false;
   if(op.nextAttemptAt&&Date.parse(op.nextAttemptAt)>Date.now()) return false;
@@ -2768,12 +2810,12 @@ async function f3ProcesarUna(op){
     // Persistir antes de cualquier petición: si el próximo error es de red,
     // no debe borrar la evidencia de que se recupera un fallo de identidad viejo.
     f3MarcarRecuperacionMaestro(op);
-    op.estado='enviando_v4';op.lastAttemptAt=new Date().toISOString();await f3ActualizarOutbox(op);
-    if(op.session) await f3AsegurarSesionRemota(op.session,op);
-    const dep=await f3DependenciasDetalle(op);
+    op.estado='enviando_v4';op.lastAttemptAt=new Date().toISOString();vig(await f3ActualizarOutbox(op));
+    if(op.session) vig(await f3AsegurarSesionRemota(op.session,op));
+    const dep=vig(await f3DependenciasDetalle(op));
     if(!dep.ok){
       op.ultimoError='F3_DEPENDENCIA_NO_MIGRADA:'+dep.faltan.map(x=>x.tabla+':'+x.id).join(',');
-      if(await f3HayMaestroPendientePara(dep.faltan,op.comercioId)){
+      if(vig(await f3HayMaestroPendientePara(dep.faltan,op.comercioId))){
         // Hay una operación de maestro capaz de resolverla: esperamos sin quemar
         // el presupuesto de 20 intentos por una carrera de timing local.
         op.estado='esperando_dependencia_v4';op.nextAttemptAt=new Date(Date.now()+3000).toISOString();
@@ -2782,24 +2824,25 @@ async function f3ProcesarUna(op){
         if(op.intentos>=F3_MAX_RETRY_ATTEMPTS) f3AgotarReintentos(op,op.ultimoError);
         else {op.estado='esperando_dependencia_v4';op.nextAttemptAt=new Date(Date.now()+30000).toISOString();}
       }
-      await f3ActualizarOutbox(op);return false;
+      vig(await f3ActualizarOutbox(op));return false;
     }
     if(op.operationType==='cerrar_sesion_caja_v4'){
-      const all=await f3LeerOutbox();
+      const all=vig(await f3LeerOutbox());
       const estadosDivergentes=new Set(['dead_letter_v4','esperando_excepcion_v4','bloqueada_v4']);
       const bloqueante=all.some(x=>x.streamKey===op.streamKey&&Number(x.localSeq)<Number(op.localSeq)&&estadosDivergentes.has(x.estado));
-      if(bloqueante){op.estado='esperando_excepcion_v4';op.ultimoError='F3_CIERRE_BLOQUEADO_POR_DIVERGENCIA_PREVIA';await f3ActualizarOutbox(op);return false;}
+      if(bloqueante){op.estado='esperando_excepcion_v4';op.ultimoError='F3_CIERRE_BLOQUEADO_POR_DIVERGENCIA_PREVIA';vig(await f3ActualizarOutbox(op));return false;}
     }
-    const data=await f3EnviarOperacion(op);
+    const data=vig(await f3EnviarOperacion(op));
     if(syncScope===f3SyncScope())f3SyncOk({peticion:true});
     delete op.alertaBackend;delete op.observacionBackend;
     op.estado='confirmado_v4';op.confirmedAt=new Date().toISOString();op.resultado=clonarLocal(data);op.ultimoError=null;op.nextAttemptAt=null;
     f3MarcarCierreConfirmado(op);
-    await f3ActualizarOutbox(op);
+    vig(await f3ActualizarOutbox(op));
     if(data&&data.superada)aviso(data.razon==='borrado_remoto'?'Conservamos el registro eliminado. La edición anterior quedó guardada y no lo restauró.':'Conservamos la edición posterior que ya estaba guardada. La edición anterior no la reemplazó.');
-    if(String(op.operationType||'').startsWith('maestro_')) await f3ReactivarDependenciasPorMaestro(op);
+    if(String(op.operationType||'').startsWith('maestro_')) vig(await f3ReactivarDependenciasPorMaestro(op));
     return true;
   }catch(e){
+    if(!vig.vigente())return false; // sigue en la cola de su dueño
     const falloBackend=f3SyncEsTransitorio(e,{soloCaida:true});let nuevaAlerta=false;
     if(syncScope===f3SyncScope())f3SyncFallo(e);
     // Una caída no consume el presupuesto de errores de esta operación.
@@ -2829,13 +2872,14 @@ async function f3ProcesarUna(op){
     }else {
       op.estado='reintento_v4';op.nextAttemptAt=new Date(Date.now()+f3Backoff(op.intentos)).toISOString();
     }
-    await f3ActualizarOutbox(op);
+    vig(await f3ActualizarOutbox(op));
     if(nuevaAlerta&&syncScope===f3SyncScope())aviso('Una operación no se está pudiendo enviar. Revisá Sincronización. Los datos siguen guardados y se seguirá intentando.','bad');
     return false;
   }
 }
 
 async function f3ProcesarOutbox({allowHidden=false}={}){
+  const vig=f3Guardia();
   if(typeof fiadoCorreccionActiva!=='undefined'&&fiadoCorreccionActiva||typeof fiadoHayCorreccionPendiente==='function'&&fiadoHayCorreccionPendiente())return false;
   if(f61SesionCerrada||!f3Activo()||!enLinea||(!allowHidden&&document.hidden)) return false;
   if(f3SyncPausa())return false;
@@ -2852,8 +2896,8 @@ async function f3ProcesarOutbox({allowHidden=false}={}){
   const syncScope=f3SyncScope();
   f3Procesando=true;
   try{
-    await esperarPersistenciaLocal();
-    const all=(await f3LeerOutbox()).filter(o=>o&&Number(o.schemaVersion)>=4&&String(o.estado||'').includes('v4')&&o.comercioId===f3Estado.comercioId);
+    vig(await esperarPersistenciaLocal());
+    const all=(vig(await f3LeerOutbox())).filter(o=>o&&Number(o.schemaVersion)>=4&&String(o.estado||'').includes('v4')&&o.comercioId===f3Estado.comercioId);
     const terminal=new Set(['confirmado_v4','dead_letter_v4','pausado_licencia_v4','bloqueada_v4','esperando_excepcion_v4']);
     const grupos=new Map();
     all.filter(o=>!terminal.has(o.estado)).forEach(o=>{const k=o.streamKey||'default';if(!grupos.has(k))grupos.set(k,[]);grupos.get(k).push(o);});
@@ -2867,14 +2911,15 @@ async function f3ProcesarOutbox({allowHidden=false}={}){
         if(candidato.nextAttemptAt&&Date.parse(candidato.nextAttemptAt)>Date.now())break;
         if(procesadas>=30){quedanListas=true;break;}
         procesadas++;
-        if(!(await f3ProcesarUna(candidato)))break;
+        if(!(vig(await f3ProcesarUna(candidato))))break;
       }
     }
     if(quedanListas){f3DrainPendiente=true;f3DrainPendienteAllowHidden=f3DrainPendienteAllowHidden||allowHidden;}
-    await f3LimpiarConfirmados();
+    vig(await f3LimpiarConfirmados());
     return true;
-  }finally{
-    f3Procesando=false;
+  }catch(e){if(f3EsCambioContexto(e))return false;throw e;}
+  finally{
+    if(vig.mismaSesion())f3Procesando=false;
     if(typeof f32HayPullPendiente==='function'&&(f32HayPullPendiente()||f32HaySondeoPendiente())){
       f32DespertarPendiente();
     }else if(f3DrainPendiente){
@@ -2887,8 +2932,9 @@ async function f3ProcesarOutbox({allowHidden=false}={}){
 }
 
 async function f3PrepararMaestrosShadow(){
+  const vig=f3Guardia(false);
   if(!(sb&&sesion&&enLinea)) throw new Error('F3_REQUIERE_CONEXION');
-  if(!f3Estado.contextoCargado) await f3DescubrirContextoV4();
+  if(!f3Estado.contextoCargado) vig(await f3DescubrirContextoV4());
   if(!f3Estado.comercioId) throw new Error(f3Estado.ultimoError||'F3_SIN_CONTEXTO_V4');
   const cid=f3Estado.comercioId;
   const puedeProductos=f3PuedeEscribirMaestro('productos');
@@ -2901,7 +2947,7 @@ async function f3PrepararMaestrosShadow(){
   // inventa un UUID para un maestro inexistente en V4: eso sería encubrir una
   // divergencia legacy. Falla cerrado y exige reparación explícita.
   async function mapExistente(tabla,locales,coleccion,puedeEscribir){
-    const {data,error}=await sb.from(tabla).select('id,legacy_id').eq('comercio_id',cid).not('legacy_id','is',null);
+    const {data,error}=vig(await sb.from(tabla).select('id,legacy_id').eq('comercio_id',cid).not('legacy_id','is',null));
     if(error) throw error;
     const m=new Map((data||[]).map(x=>[x.legacy_id,x.id]));
     for(const x of locales){
@@ -2910,10 +2956,10 @@ async function f3PrepararMaestrosShadow(){
       else throw new Error(`F3_MASTER_READONLY_UNMAPPED:${coleccion}:${x.id}`);
     }
   }
-  await mapExistente('productos',db.productos||[],'productos',puedeProductos);
-  await mapExistente('clientes',db.clientes||[],'clientes',puedeClientes);
-  await mapExistente('combos',db.combos||[],'combos',puedeCombos);
-  await mapExistente('promociones',db.promociones||[],'promociones',puedePromos);
+  vig(await mapExistente('productos',db.productos||[],'productos',puedeProductos));
+  vig(await mapExistente('clientes',db.clientes||[],'clientes',puedeClientes));
+  vig(await mapExistente('combos',db.combos||[],'combos',puedeCombos));
+  vig(await mapExistente('promociones',db.promociones||[],'promociones',puedePromos));
 
   const prods=(db.productos||[]).map(p=>({
     id:p._v4id,comercio_id:cid,legacy_id:p.id,ean:p.ean||'',nombre:p.nombre||'Producto',rubro:p.rubro||'',proveedor:p.proveedor||'',
@@ -2922,18 +2968,18 @@ async function f3PrepararMaestrosShadow(){
     unidad:p.origenId?'suelto':(p.unidad==='kg'?'kg':'unidad'),origen_id:p.origenId?(prod(p.origenId)?f3AsegurarV4Id(prod(p.origenId)):null):null,
     por_atado:Math.max(0,Number(p.porAtado)||0),vence:p.vence||null,foto_path:p.fotoPath||null,archivado_at:p.archivadoAt||null,archivado_por:p.archivadoPor||null,archivo_historial:p.archivoHistorial||[],updated_at_device:p._syncAt||null
   }));
-  if(puedeProductos&&prods.length){const {error}=await sb.from('productos').upsert(prods,{onConflict:'comercio_id,legacy_id'});if(error)throw error;}
+  if(puedeProductos&&prods.length){const {error}=vig(await sb.from('productos').upsert(prods,{onConflict:'comercio_id,legacy_id'}));if(error)throw error;}
 
   const clientes=(db.clientes||[]).map(c=>({id:c._v4id,comercio_id:cid,legacy_id:c.id,nombre:c.nombre||'Cliente',telefono:c.tel||c.telefono||'',alta_at_device:c.alta||null,updated_at_device:c._syncAt||null}));
-  if(puedeClientes&&clientes.length){const {error}=await sb.from('clientes').upsert(clientes,{onConflict:'comercio_id,legacy_id'});if(error)throw error;}
+  if(puedeClientes&&clientes.length){const {error}=vig(await sb.from('clientes').upsert(clientes,{onConflict:'comercio_id,legacy_id'}));if(error)throw error;}
 
   const combos=(db.combos||[]).map(c=>({id:c._v4id,comercio_id:cid,legacy_id:c.id,nombre:c.nombre||'Combo',precio:Number(c.precio)||0,activo:c.activo!==false,updated_at_device:c._syncAt||null}));
-  if(puedeCombos&&combos.length){const {error}=await sb.from('combos').upsert(combos,{onConflict:'comercio_id,legacy_id'});if(error)throw error;}
+  if(puedeCombos&&combos.length){const {error}=vig(await sb.from('combos').upsert(combos,{onConflict:'comercio_id,legacy_id'}));if(error)throw error;}
   if(puedeCombos){
     for(const c of (db.combos||[])){
-      const {error:delErr}=await sb.from('combo_items').delete().eq('comercio_id',cid).eq('combo_id',c._v4id);if(delErr)throw delErr;
+      const {error:delErr}=vig(await sb.from('combo_items').delete().eq('comercio_id',cid).eq('combo_id',c._v4id));if(delErr)throw delErr;
       const filas=(c.items||[]).map(i=>{const p=prod(i.prodId);return p?{combo_id:c._v4id,comercio_id:cid,producto_id:f3AsegurarV4Id(p),cantidad:Number(i.cant)||1}:null;}).filter(Boolean);
-      if(filas.length){const {error}=await sb.from('combo_items').insert(filas);if(error)throw error;}
+      if(filas.length){const {error}=vig(await sb.from('combo_items').insert(filas));if(error)throw error;}
     }
   }
 
@@ -2942,17 +2988,17 @@ async function f3PrepararMaestrosShadow(){
     return {id:p._v4id,comercio_id:cid,legacy_id:p.id,tipo:p.tipo,producto_id:pr?f3AsegurarV4Id(pr):null,
       objetivo_texto:p.tipo==='producto'?(regla?regla.texto:''):String(p.objetivoId||''),porcentaje:regla?0:Number(p.porcentaje)||0,desde:p.desde||null,hasta:p.hasta||null,activa:p.activa!==false,updated_at_device:p._syncAt||null};
   });
-  if(puedePromos&&promos.length){const {error}=await sb.from('promociones').upsert(promos,{onConflict:'comercio_id,legacy_id'});if(error)throw error;}
+  if(puedePromos&&promos.length){const {error}=vig(await sb.from('promociones').upsert(promos,{onConflict:'comercio_id,legacy_id'}));if(error)throw error;}
 
-  if(puedeConfig) await f5ActualizarConfigRemota(f3PayloadConfig(db.config),cid);
+  if(puedeConfig) vig(await f5ActualizarConfigRemota(f3PayloadConfig(db.config),cid));
 
   f3Estado.maestrosPreparadosAt=new Date().toISOString();
-  await f3GuardarEstadoLocal();
+  vig(await f3GuardarEstadoLocal());
   // Persistimos sólo mappings ya autorizados/confirmados. La supresión evita convertir
   // esa metadata interna en nuevas operaciones maestro_*.
   f3SuprimirMaestrosAuto++;
   try{guardar();}finally{f3SuprimirMaestrosAuto=Math.max(0,f3SuprimirMaestrosAuto-1);}
-  await esperarPersistenciaLocal();
+  vig(await esperarPersistenciaLocal());
   const escrituras={productos:puedeProductos,clientes:puedeClientes,combos:puedeCombos,promociones:puedePromos,config:puedeConfig};
   return {productos:prods.length,clientes:clientes.length,combos:combos.length,promociones:promos.length,escrituras,
     modo:Object.values(escrituras).every(Boolean)?'write':'read_mapping',
@@ -2960,44 +3006,47 @@ async function f3PrepararMaestrosShadow(){
 }
 
 async function f3ActivarShadow(){
+  const vig=f3Guardia(false);
   if(!(sb&&sesion&&enLinea)) throw new Error('F3_REQUIERE_CONEXION_Y_LOGIN');
-  await f3DescubrirContextoV4();
+  vig(await f3DescubrirContextoV4());
   if(!f3Estado.comercioId||!f3Estado.cajaId) throw new Error(f3Estado.ultimoError||'F3_SIN_CONTEXTO_V4');
   if(!f3Estado.maestrosPreparadosAt) throw new Error('F3_PREPARAR_MAESTROS_PRIMERO');
   if(!f3TurnoLegacyLimpio()) throw new Error('F3_ACTIVAR_REQUIERE_TURNO_LIMPIO');
-  try{localStorage.setItem(F3_SHADOW_KEY,'1');}catch(e){}
+  try{localStorage.setItem(F3_SHADOW_KEY,'1');}catch(e){vig();}
   f3Estado.modo='shadow';f3LimpiarError();
   // Activar shadow no abre ni simula una sesión de caja. La sesión local se crea
   // perezosamente con la primera operación de negocio, igual que la remota.
-  await f3GuardarEstadoLocal();
+  vig(await f3GuardarEstadoLocal());
   // La sesión remota se abre perezosamente con la primera operación. Así activar
   // y desactivar shadow sin vender no deja sesiones vacías abiertas en servidor.
-  await f3RegistrarDispositivoRemoto();
+  vig(await f3RegistrarDispositivoRemoto());
   f3ProgramarProcesador();
   return clonarLocal(f3Estado);
 }
 async function f3DesactivarShadow(){
-  try{localStorage.removeItem(F3_SHADOW_KEY);}catch(e){}
-  f3Estado.modo='off';await f3GuardarEstadoLocal();if(f3Timer){clearInterval(f3Timer);f3Timer=null;}return clonarLocal(f3Estado);
+  const vig=f3Guardia(false);
+  try{localStorage.removeItem(F3_SHADOW_KEY);}catch(e){vig();}
+  f3Estado.modo='off';vig(await f3GuardarEstadoLocal());if(f3Timer){clearInterval(f3Timer);f3Timer=null;}return clonarLocal(f3Estado);
 }
 function f3ProgramarProcesador(){
   if(f3Timer)clearInterval(f3Timer);
   if(f3Activo())f3Timer=setInterval(()=>f3ProcesarOutbox(),15000);
 }
 async function f3Inicializar(){
-  await f3LeerEstadoLocal();
+  const vig=f3Guardia(false);
+  vig(await f3LeerEstadoLocal());
   const placeholderMigrado=f3MigrarPlaceholderSesionLocal();
   if(!(sb&&sesion)){
-    if(placeholderMigrado) await f3GuardarEstadoLocal();
+    if(placeholderMigrado) vig(await f3GuardarEstadoLocal());
     return false;
   }
   if(enLinea){
-    try{await f3DescubrirContextoV4();}catch(e){console.warn('F3 contexto:',e);f3SetError(e);}
+    try{vig(await f3DescubrirContextoV4());}catch(e){vig();console.warn('F3 contexto:',e);f3SetError(e);}
   }
   if(f3ShadowSolicitado()&&f3Estado.comercioId&&f3Estado.cajaId){f3Estado.modo='shadow';f3ProgramarProcesador();if(enLinea)setTimeout(()=>f3ProcesarOutbox(),250);}
   else f3Estado.modo='off';
   if(f3Activo())f3NormalizarFondoPoscierreAntiguo();
-  await f3GuardarEstadoLocal();
+  vig(await f3GuardarEstadoLocal());
   return f3Activo();
 }
 
@@ -3006,9 +3055,10 @@ async function f3EstadoOutbox(){
   return {total:v4.length,porEstado:v4.reduce((a,o)=>(a[o.estado]=(a[o.estado]||0)+1,a),{}),operaciones:v4};
 }
 async function f3ReintentarDeadLetters(){
-  const all=await f3LeerOutbox();
+  const vig=f3Guardia();
+  const all=vig(await f3LeerOutbox());
   for(const o of all.filter(x=>x.estado==='dead_letter_v4'||x.estado==='pausado_licencia_v4'||x.estado==='esperando_excepcion_v4')){
-    o.estado='pendiente_v4';o.intentos=0;o.nextAttemptAt=null;o.ultimoError=null;await f3ActualizarOutbox(o);
+    o.estado='pendiente_v4';o.intentos=0;o.nextAttemptAt=null;o.ultimoError=null;vig(await f3ActualizarOutbox(o));
   }
   return f3ProcesarOutbox();
 }
@@ -3042,7 +3092,7 @@ async function abrirIdb(){
   const nombre=nombreIdb();
   if(f1Idb&&f1IdbNombre===nombre) return f1Idb;
   cerrarIdb();
-  f1Idb=await new Promise((resolve,reject)=>{
+  const abierta=await new Promise((resolve,reject)=>{
     const r=indexedDB.open(nombre,F1_IDB_VERSION);
     r.onupgradeneeded=()=>{
       const d=r.result;
@@ -3060,7 +3110,10 @@ async function abrirIdb(){
     r.onerror=()=>reject(r.error||new Error('No se pudo abrir IndexedDB'));
     r.onblocked=()=>reject(new Error('IndexedDB bloqueada por otra pestaña'));
   });
-  f1IdbNombre=nombre;
+  // Si mientras se abría cambió la sesión, esta base no puede quedar como la actual.
+  if(nombre!==nombreIdb()){abierta.close();throw f3ErrorContexto();}
+  if(f1Idb&&f1IdbNombre===nombre){abierta.close();return f1Idb;}
+  f1Idb=abierta;f1IdbNombre=nombre;
   f1Idb.onversionchange=()=>cerrarIdb();
   return f1Idb;
 }
@@ -3142,8 +3195,9 @@ async function detectarOrigenAnonConDatos(){
   return null;
 }
 async function adoptarOrigenAnonParaSesion(){
+  const vig=f3Guardia(false);
   if(!sesion) return null;
-  const origen=await detectarOrigenAnonConDatos();
+  const origen=vig(await detectarOrigenAnonConDatos());
   if(!origen) return null;
 
   // Estos datos nunca fueron sincronizados bajo esta identidad: deben entrar como
@@ -3153,7 +3207,7 @@ async function adoptarOrigenAnonParaSesion(){
   pendienteSubir=true;
   cambioLocalSeq=0;
   snapshotLocal=deepCopy(db);
-  await reemplazarIdbDesdeDb(db);
+  vig(await reemplazarIdbDesdeDb(db));
   return {db:deepCopy(db),fecha:origen.fecha||new Date().toISOString(),revision:0,pendiente:true,localSeq:0,origen:'anon-adoptado:'+origen.origen};
 }
 function estadoMetaIdb(){
@@ -3186,8 +3240,9 @@ function marcarPersistenciaError(e){
   }else setTimeout(()=>pintarFoot(),0);
 }
 function encolarPersistenciaIdb(fn){
+  const vig=f3Guardia(false);
   persistenciasIdbPendientes++;
-  const ejecutar=async()=>{try{const r=await fn();marcarPersistenciaOk();return r;}catch(e){if(e?.message!=='COMPRA_FACTURA_DUPLICADA')marcarPersistenciaError(e);throw e;}finally{persistenciasIdbPendientes=Math.max(0,persistenciasIdbPendientes-1);}};
+  const ejecutar=async()=>{try{vig();const r=await fn();marcarPersistenciaOk();return r;}catch(e){if(e?.message!=='COMPRA_FACTURA_DUPLICADA'&&!f3EsCambioContexto(e))marcarPersistenciaError(e);throw e;}finally{persistenciasIdbPendientes=Math.max(0,persistenciasIdbPendientes-1);}};
   const p=colaPersistenciaIdb.then(ejecutar,ejecutar);
   colaPersistenciaIdb=p.catch(()=>false);
   return p;
@@ -3195,14 +3250,15 @@ function encolarPersistenciaIdb(fn){
 async function esperarPersistenciaLocal(){ try{await colaPersistenciaIdb;return !falloGuardadoLocal;}catch(e){return false;} }
 
 async function leerLocalIdb(){
-  const d=await abrirIdb();
+  const vig=f3Guardia(false);
+  const d=vig(await abrirIdb());
   const nombres=[...SYNC_COLECCIONES,F1_META_STORE];
   const tx=d.transaction(nombres,'readonly');
   const done=idbTx(tx);
   const peticiones=SYNC_COLECCIONES.map(k=>idbReq(tx.objectStore(k).getAll()));
   const metaP=idbReq(tx.objectStore(F1_META_STORE).get('state'));
-  const resultados=await Promise.all([...peticiones,metaP]);
-  await done;
+  const resultados=vig(await Promise.all([...peticiones,metaP]));
+  vig(await done);
   const meta=resultados[resultados.length-1]&&resultados[resultados.length-1].value;
   if(!meta||!meta.initialized) return null;
   const base=VACIA();
@@ -3215,36 +3271,39 @@ async function leerLocalIdb(){
 }
 
 async function reemplazarIdbDesdeDb(base=db){
-  const d=await abrirIdb();
+  const vig=f3Guardia(false);
+  const d=vig(await abrirIdb());
   const tx=d.transaction([...SYNC_COLECCIONES,F1_META_STORE],'readwrite');
   SYNC_COLECCIONES.forEach(k=>{
     const os=tx.objectStore(k); os.clear();
     (base[k]||[]).forEach(x=>os.put(clonarLocal(x)));
   });
   tx.objectStore(F1_META_STORE).put({key:'state',value:estadoMetaIdb()});
-  await idbTx(tx);
+  vig(await idbTx(tx));
   return true;
 }
 async function persistirMetaIdb(){
-  const d=await abrirIdb();
+  const vig=f3Guardia(false);
+  const d=vig(await abrirIdb());
   const tx=d.transaction(F1_META_STORE,'readwrite');
   tx.objectStore(F1_META_STORE).put({key:'state',value:estadoMetaIdb()});
   f3PersistirEstadoEnTx(tx);
-  await idbTx(tx); return true;
+  vig(await idbTx(tx)); return true;
 }
 async function persistirCambiosIdb(cambios){
+  const vig=f3Guardia(false);
   if(!cambios||!cambios.hayCambios) return persistirMetaIdb();
   const colecciones=[...new Set([...cambios.puts.map(x=>x.coleccion),...cambios.deletes.map(x=>x.coleccion)])];
   const conBackend=!!(sb&&sesion);
   const stores=[...colecciones,F1_META_STORE,...(conBackend?[F1_OUTBOX_STORE]:[])];
-  const d=await abrirIdb();
+  const d=vig(await abrirIdb());
   const tx=d.transaction(stores,'readwrite');
   if(cambios.compraFactura&&stores.includes('movs')){
-    const movimientos=await idbReq(tx.objectStore('movs').getAll());
+    const movimientos=vig(await idbReq(tx.objectStore('movs').getAll()));
     if(compraFacturaRegistrada(cambios.compraFactura,movimientos)){
       const fin=idbTx(tx);
       tx.abort();
-      await fin.catch(()=>{});
+      vig(await fin.catch(()=>{}));
       throw new Error('COMPRA_FACTURA_DUPLICADA');
     }
   }
@@ -3269,21 +3328,22 @@ async function persistirCambiosIdb(cambios){
   if(conBackend&&(cambios.v4Operations||[]).length){
     (cambios.v4Operations||[]).forEach(o=>tx.objectStore(F1_OUTBOX_STORE).put(clonarLocal(o)));
   }
-  await idbTx(tx); return true;
+  vig(await idbTx(tx)); return true;
 }
 function guardarLocal(cambios=null,{full=false}={}){
   return encolarPersistenciaIdb(()=>full?reemplazarIdbDesdeDb(db):(cambios?persistirCambiosIdb(cambios):persistirMetaIdb()));
 }
 async function confirmarOutboxHasta(localSeq){
+  const vig=f3Guardia(false);
   if(!tieneIndexedDB||!localSeq) return true;
   return encolarPersistenciaIdb(async()=>{
-    const d=await abrirIdb(); const tx=d.transaction(F1_OUTBOX_STORE,'readwrite'); const done=idbTx(tx); const os=tx.objectStore(F1_OUTBOX_STORE);
-    const todos=await idbReq(os.getAll()); const ahora=new Date().toISOString(), corte=Date.now()-7*86400000;
+    const d=vig(await abrirIdb()); const tx=d.transaction(F1_OUTBOX_STORE,'readwrite'); const done=idbTx(tx); const os=tx.objectStore(F1_OUTBOX_STORE);
+    const todos=vig(await idbReq(os.getAll())); const ahora=new Date().toISOString(), corte=Date.now()-7*86400000;
     todos.forEach(o=>{
       if(o.estado==='pendiente_v3'&&Number(o.localSeq)<=Number(localSeq)){o.estado='confirmado_v3';o.confirmedAt=ahora;os.put(o);}
       else if(o.estado==='confirmado_v3'&&Date.parse(o.confirmedAt||o.createdAt||0)<corte) os.delete(o.operationId);
     });
-    await done; return true;
+    vig(await done); return true;
   });
 }
 // Compatibilidad con la primera F1: si se usó en modo local, pudo acumular una
@@ -3300,7 +3360,8 @@ async function limpiarOutboxSinBackend(){
   });
 }
 async function guardarBackupLocalIdb(copia){
-  return encolarPersistenciaIdb(async()=>{const d=await abrirIdb();const tx=d.transaction(F1_BACKUP_STORE,'readwrite');tx.objectStore(F1_BACKUP_STORE).put({id:'auto',fecha:copia.fecha,db:clonarLocal(copia.db)});await idbTx(tx);return true;});
+  const vig=f3Guardia(false);
+  return encolarPersistenciaIdb(async()=>{const d=vig(await abrirIdb());const tx=d.transaction(F1_BACKUP_STORE,'readwrite');tx.objectStore(F1_BACKUP_STORE).put({id:'auto',fecha:copia.fecha,db:clonarLocal(copia.db)});vig(await idbTx(tx));return true;});
 }
 async function leerBackupLocalIdb(){
   try{const d=await abrirIdb();const tx=d.transaction(F1_BACKUP_STORE,'readonly');const done=idbTx(tx);const r=await idbReq(tx.objectStore(F1_BACKUP_STORE).get('auto'));await done;return r?{fecha:r.fecha,db:r.db}:null;}catch(e){return null;}
@@ -3524,16 +3585,17 @@ function leerLocalLegacy(){
   }catch(e){ return null; }
 }
 async function leerLocalF1(){
+  const vig=f3Guardia(false);
   try{
-    const actual=await leerLocalIdb();
+    const actual=vig(await leerLocalIdb());
     if(actual){ cambioLocalSeq=Number(actual.localSeq)||0; return actual; }
-  }catch(e){ marcarPersistenciaError(e); }
+  }catch(e){vig(); marcarPersistenciaError(e); }
   const legacy=leerLocalLegacy();
   if(legacy){
     revisionNube=Number(legacy.revision)||0;
     pendienteSubir=localStorage.getItem(LPEND())==='1';
     db=migrarFormaDb(legacy.db); snapshotLocal=deepCopy(db);
-    try{ await reemplazarIdbDesdeDb(db); marcarPersistenciaOk(); }catch(e){ marcarPersistenciaError(e); }
+    try{ vig(await reemplazarIdbDesdeDb(db)); marcarPersistenciaOk(); }catch(e){vig(); marcarPersistenciaError(e); }
     return {db,fecha:legacy.fecha||'',revision:revisionNube,pendiente:pendienteSubir,localSeq:0,origen:'localStorage-migrado'};
   }
   return null;
@@ -3614,19 +3676,22 @@ function guardar(opV4=null,{compraFactura=null}={}){
 }
 
 async function obtenerNube(){
-  const {data,error}=await sb.from('datos_kiosco').select('db,revision,actualizado_en').eq('id',sesion.user.id).maybeSingle();
+  const vig=f3Guardia(false);
+  const {data,error}=vig(await sb.from('datos_kiosco').select('db,revision,actualizado_en').eq('id',sesion.user.id).maybeSingle());
   if(error) throw error;
   return data||null;
 }
 // F0 — sondeo liviano: pide SOLO el número de revisión, sin traerse la base entera.
 // El blob completo se descarga únicamente cuando confirmamos que hay algo nuevo.
 async function obtenerRevisionNube(){
-  const {data,error}=await sb.from('datos_kiosco').select('revision').eq('id',sesion.user.id).maybeSingle();
+  const vig=f3Guardia(false);
+  const {data,error}=vig(await sb.from('datos_kiosco').select('revision').eq('id',sesion.user.id).maybeSingle());
   if(error) throw error;
   return data?Number(data.revision)||0:null;
 }
 async function guardarAtomico(payload,revision){
-  const {data,error}=await sb.rpc('guardar_datos_kiosco',{p_db:payload,p_revision:Number(revision)||0});
+  const vig=f3Guardia(false);
+  const {data,error}=vig(await sb.rpc('guardar_datos_kiosco',{p_db:payload,p_revision:Number(revision)||0}));
   if(error) throw error;
   return Number(data)||0;
 }
@@ -3648,7 +3713,8 @@ async function subirALaNube(){
   clearTimeout(tGuardar); tGuardar=null;
 
   // Nunca intentamos subir algo que todavía no terminó de persistirse localmente.
-  if(!(await esperarPersistenciaLocal())||compraFacturaEnPersistencia)return false;
+  const vig=f3Guardia(false);
+  if(!(await esperarPersistenciaLocal())||!vig.vigente()||compraFacturaEnPersistencia)return false;
   sincronizando=true; guardando=true; pintarFoot();
   let reintentarPorCambiosNuevos=false;
   try{
@@ -3658,41 +3724,44 @@ async function subirALaNube(){
     // Solo descargamos el blob remoto si PostgreSQL confirma un conflicto real.
     for(let intento=0; intento<3; intento++){
       try{
-        revisionNube=await guardarAtomico(db,revisionNube);
+        const revisionNueva=vig(await guardarAtomico(db,revisionNube));revisionNube=revisionNueva;
         ultimaNubeDb=deepCopy(db);
-        await confirmarOutboxHasta(seqEnvio);
+        vig(await confirmarOutboxHasta(seqEnvio));
         pendienteSubir=cambioLocalSeq>seqEnvio;
         reintentarPorCambiosNuevos=pendienteSubir;
         ultimaSync=new Date().toISOString();
-        await guardarLocal();
+        vig(await guardarLocal());
         return true;
       }catch(e){
+        if(!vig.vigente())return false;
         const msg=String(e&&e.message||e);
         const conflicto=msg.includes('SYNC_CONFLICT');
         const sinLicencia=msg.includes('LICENSE_INACTIVE')||msg.toLowerCase().includes('row-level security');
         console.error('Sin subir a la nube:',e);
         pendienteSubir=true;
         await guardarLocal();
+        if(!vig.vigente())return false;
 
         if(sinLicencia){
           aviso('La licencia fue desactivada. Los cambios quedaron pendientes en este dispositivo.','bad');
           if(sb) await f61CerrarAuthLocal();
-          sesion=null;
+          await f3CerrarSesionDatos();
           setTimeout(()=>mostrarLogin({texto:'Tu cuenta no está activa. Contactá al administrador.',tipo:'warn'}),100);
           return false;
         }
 
         if(conflicto&&intento<2){
           try{
-            const remoto=await obtenerNube();
+            const remoto=vig(await obtenerNube());
             if(remoto){
               db=mergeDb(db,remoto.db||{});
               revisionNube=Number(remoto.revision)||0;
               snapshotLocal=deepCopy(db);
-              await guardarLocal(null,{full:true});
+              vig(await guardarLocal(null,{full:true}));
             } else revisionNube=0;
             continue;
           }catch(errorRemoto){
+            if(!vig.vigente())return false;
             console.error('No se pudo resolver el conflicto de sincronización:',errorRemoto);
             enLinea=false;
             return false;
@@ -3705,8 +3774,9 @@ async function subirALaNube(){
     }
     return false;
   }finally{
-    sincronizando=false; guardando=false; pintarFoot();
-    if(reintentarPorCambiosNuevos&&enLinea&&sb&&sesion){
+    if(vig.mismaSesion()){sincronizando=false;guardando=false;}
+    pintarFoot();
+    if(vig.vigente()&&reintentarPorCambiosNuevos&&enLinea&&sb&&sesion){
       // Una venta pudo haber dejado un debounce de 550 ms en cola mientras este
       // envío estaba en vuelo. Lo reemplazamos por un único retry inmediato.
       clearTimeout(tGuardar);
@@ -3716,20 +3786,21 @@ async function subirALaNube(){
 }
 
 async function cargar(){
+  const vig=f3Guardia(false);
   if(typeof fiadoCorreccionActiva!=='undefined'&&fiadoCorreccionActiva)return false;
-  let local=await leerLocalF1();
+  let local=vig(await leerLocalF1());
 
   // F1.2 — cutover seguro anon → usuario autenticado.
   // Si la nueva identidad todavía no tiene base propia, adoptamos primero los datos
   // que el comercio venía usando sin Supabase. La fuente anon queda intacta como red.
   if(sb&&sesion&&(!local||!baseTieneDatosReales(local.db))){
     try{
-      const adoptado=await adoptarOrigenAnonParaSesion();
+      const adoptado=vig(await adoptarOrigenAnonParaSesion());
       if(adoptado){
         local=adoptado;
         aviso('Tus datos locales fueron vinculados a esta cuenta. Sincronizando…','ok');
       }
-    }catch(e){
+    }catch(e){vig();
       console.error('No se pudo adoptar la base local anónima',e);
       marcarPersistenciaError(e);
       enLinea=false; // regla de seguridad: ante duda, jamás subimos VACIA() a la nube.
@@ -3739,42 +3810,42 @@ async function cargar(){
 
   // Si venimos de una F1 anterior usada sin backend, retiramos la outbox local
   // acumulada. No toca ventas ni ninguna entidad operativa.
-  if(!(sb&&sesion)) await limpiarOutboxSinBackend();
+  if(!(sb&&sesion)) vig(await limpiarOutboxSinBackend());
   const hayPendiente=!!(local&&local.pendiente);
   if(local&&local.revision!=null) revisionNube=Number(local.revision)||0;
   if(local) cambioLocalSeq=Number(local.localSeq)||0;
 
   if(sb&&sesion&&enLinea){
     try{
-      const remoto=await obtenerNube();
+      const remoto=vig(await obtenerNube());
       if(!remoto){
         // Guarda dura: una nube vacía nunca puede inicializarse con VACIA() si existe
         // una base anónima con datos aún no adoptados. Esto protege incluso si la
         // migración anterior falló o fue interrumpida.
         if(!local||!baseTieneDatosReales(local.db)){
-          const anonPendiente=await detectarOrigenAnonConDatos();
+          const anonPendiente=vig(await detectarOrigenAnonConDatos());
           if(anonPendiente) throw new Error('ANON_MIGRATION_REQUIRED');
         }
         const base=local?migrarFormaDb(local.db):VACIA();
         db=base; snapshotLocal=deepCopy(db);
         marcarCambiosSync();
-        revisionNube=await guardarAtomico(db,0);
+        revisionNube=vig(await guardarAtomico(db,0));
       } else if(local&&hayPendiente){
         db=mergeDb(local.db,remoto.db||{});
         revisionNube=Number(remoto.revision)||0;
         snapshotLocal=deepCopy(db);
         pendienteSubir=true;
-        await guardarLocal(null,{full:true});
-        await subirALaNube();
+        vig(await guardarLocal(null,{full:true}));
+        vig(await subirALaNube());
       } else {
         db=migrarFormaDb(remoto.db||{});
         revisionNube=Number(remoto.revision)||0;
       }
       ultimaNubeDb=deepCopy(db); snapshotLocal=deepCopy(db);
       ultimaSync=new Date().toISOString(); pendienteSubir=false;
-      await guardarLocal(null,{full:true});
+      vig(await guardarLocal(null,{full:true}));
       return;
-    }catch(e){
+    }catch(e){vig();
       console.error(e); enLinea=false;
     }
   }
@@ -3784,10 +3855,10 @@ async function cargar(){
     if(!enLinea) aviso('Estás sin conexión — podés seguir vendiendo y se sincroniza al volver','bad');
     return;
   }
-  const raw=await sGet(KEY);
+  const raw=vig(await sGet(KEY));
   if(raw){
-    try{db=migrarFormaDb(JSON.parse(raw));await guardarLocal(null,{full:true});}
-    catch(e){aviso('No se pudo leer la base guardada','bad');}
+    try{db=migrarFormaDb(JSON.parse(raw));vig(await guardarLocal(null,{full:true}));}
+    catch(e){vig();aviso('No se pudo leer la base guardada','bad');}
   }
   snapshotLocal=deepCopy(db);
 }
@@ -3851,7 +3922,7 @@ async function iniciarSesionEmpleado(comercio,usuario,clave){
   if(!window.MiComercioF33)return {ok:false,msg:'F3.3 no está inicializado.',tipo:'warn'};
   try{
     const result=await f5LoginEmpleadoClient({comercio,usuario,clave});
-    sesion=result.session;f61LimpiarAvisoSesion();
+    await f3AbrirSesion(result.session);
     if(typeof f3LeerEstadoLocal==='function')await f3LeerEstadoLocal();
     if(typeof f3DescubrirContextoV4==='function')await f3DescubrirContextoV4();
     if(!f3Estado.comercioId){await f61CerrarAuthLocal();sesion=null;return {ok:false,msg:'Tu usuario no tiene un comercio habilitado.',tipo:'warn'};}
@@ -3878,7 +3949,7 @@ async function iniciarSesion(email,pass){
   try{
     const {data,error}=await sb.auth.signInWithPassword({email,password:pass});
     if(error) return {ok:false,msg:error.message==='Invalid login credentials'?'Mail o contraseña incorrectos.':error.message};
-    sesion=data.session;f61LimpiarAvisoSesion();
+    await f3AbrirSesion(data.session);
     if(typeof f3LeerEstadoLocal==='function') await f3LeerEstadoLocal();
     if(typeof f3DescubrirContextoV4==='function') await f3DescubrirContextoV4();
     if(typeof f6OnboardingPendiente==='function'&&await f6OnboardingPendiente())return {ok:true,onboarding:true};
@@ -3891,20 +3962,54 @@ async function iniciarSesion(email,pass){
     return {ok:false,msg:'No se pudo validar la licencia: '+String(err&&err.message||err)};
   }
 }
+function f3CerrarContextoDatos(){
+  f3EpocaDatos++;
+  clearTimeout(tGuardar);tGuardar=null;
+  if(f3Timer){clearInterval(f3Timer);f3Timer=null;}
+  if(f5AuthorityTimer){clearInterval(f5AuthorityTimer);f5AuthorityTimer=null;}
+  f32DetenerPull();
+  if(window.MiComercioF43)window.MiComercioF43.olvidarContexto();
+  cerrarIdb();
+  sesion=null;db=VACIA();snapshotLocal=null;ultimaNubeDb=null;revisionNube=0;cambioLocalSeq=0;pendienteSubir=false;ultimaSync=null;
+  f3Estado=f3EstadoInicial();f3ContextoServidorVerificado=false;
+  f3OpsPendientesEnGuardar=[];f3DrainPendiente=false;f3DrainPendienteAllowHidden=false;f32RevisionLocalInicialScope='';f32RecuperacionReplay=false;
+  f3Procesando=false;f32Procesando=false;f32Descargando=false;f32EsperaLecturaAgotada=false;
+  sincronizando=false;guardando=false;f33ProcesandoLicencia=false;f5AuthorityBusy=false;f34Escaneando=false;
+  // Trabajo a medio hacer en pantalla: carrito, cobros, ajustes y factura del comercio anterior.
+  ticket=[];clienteFiado='';recibido='';pagoMixto=[];ventaEnProceso=false;fiadoCobroPendiente=null;fiadoAvisoCobro=null;fiadoCorreccionActiva=false;
+  cierreConteoPendienteUX=null;cierreEnProceso=false;stockAjustePendienteUX=null;stockAjusteAvisoUX=null;facturaIA=null;revisionFactura=[];compraFacturaEnPersistencia=false;compraFacturaCajaAntes=null;
+  f5GestionEmpleados={comercioId:'',codigo:'',items:[],loading:false,loaded:false,error:'',soloActivos:false};
+}
+// Antes de cerrar, lo que ya se estaba guardando termina en la base de su dueño.
+async function f3CerrarSesionDatos(){
+  for(let i=0;i<50&&persistenciasIdbPendientes>0;i++)await esperarPersistenciaLocal();
+  f3CerrarContextoDatos();
+}
+async function f3AbrirSesion(nueva){
+  if(sesion&&sesion.user?.id!==nueva?.user?.id)await f3CerrarSesionDatos();
+  else if(!sesion)f3CerrarContextoDatos();
+  sesion=nueva;f61LimpiarAvisoSesion();
+}
+// La página nueva no conserva procesos, temporizadores ni datos del comercio anterior.
+// Sin conexión y sin copia instalada no habría qué abrir: queda el ingreso ya visible.
+function f3RecargarTrasSalir(){
+  if(navigator.onLine===false&&!(navigator.serviceWorker&&navigator.serviceWorker.controller))return false;
+  location.reload();return true;
+}
 async function cerrarSesion(){
   try{await esperarPersistenciaLocal();}catch(error){aviso('No se pudo confirmar el guardado local. No cierres sesión todavía.','bad');return false;}
   try{
     const result=await f61CerrarAuthLocal();
     if(result&&result.error)throw result.error;
   }catch(error){aviso('No pudimos cerrar la sesión de este dispositivo. Revisá la conexión y volvé a intentar.','bad');return false;}
-  if(f5AuthorityTimer){clearInterval(f5AuthorityTimer);f5AuthorityTimer=null;}
-  cerrarIdb();
-  sesion=null; db=VACIA(); cambioLocalSeq=0; f3Estado=f3EstadoInicial(); f3ContextoServidorVerificado=false;
+  await f3CerrarSesionDatos();
   f61LimpiarAvisoSesion();
   mostrarLogin();
+  f3RecargarTrasSalir();
   return true;
 }
 function mostrarLogin(msg){
+  if(!sesion)f3CerrarContextoDatos();
   f6TerminarArranque();
   const startup=document.getElementById('startupLoading');if(startup)startup.hidden=true;
   $('#appWrap').hidden=true;
@@ -3917,6 +4022,7 @@ function mostrarLogin(msg){
   setTimeout(()=>document.getElementById(view.focusId).focus(),50);
 }
 async function mostrarApp(){
+  const vig=f3Guardia(false);
   if(!f6ArranqueActivo)f6IniciarArranque();
   const startup=document.getElementById('startupLoading');if(startup)startup.hidden=true;
   $('#loginWrap').hidden=true;
@@ -3926,11 +4032,12 @@ async function mostrarApp(){
   $('#brandMk').onclick=()=>{ if(railColapsado) toggleColapso(); };
   $('#main').innerHTML='<div class="card"><div class="card-b" role="status">Abriendo el comercio y recuperando los datos guardados…</div></div>';
   try{
-    await cargar();
-    await f3Inicializar();
-    await f6AsegurarProteccionDispositivo();
+    vig(await cargar());
+    vig(await f3Inicializar());
+    vig(await f6AsegurarProteccionDispositivo());
     render();
   }catch(error){
+    if(!vig.vigente())return;
     console.error('No se pudo abrir el comercio:',error);
     const main=$('#main');
     const detalle=String(error&&[error.code,error.message].filter(Boolean).join(' ')||error||'');
@@ -4661,13 +4768,14 @@ async function optimizarFoto(file){
   return {blob,dataUrl:c.toDataURL('image/jpeg',0.78)};
 }
 async function subirFotoProducto(file,id){
-  const opt=await optimizarFoto(file);
+  const vig=f3Guardia();
+  const opt=vig(await optimizarFoto(file));
   if(sb&&sesion&&enLinea){
     const path=f5RutaImagenProducto(f3Estado.comercioId,id);
-    const {error}=await sb.storage.from('product-images').upload(path,opt.blob,{contentType:'image/jpeg',upsert:true,cacheControl:'3600'});
+    const {error}=vig(await sb.storage.from('product-images').upload(path,opt.blob,{contentType:'image/jpeg',upsert:true,cacheControl:'3600'}));
     if(error) throw error;
     f6OlvidarFotoProducto(path);
-    await f6PrepararFotosProductos([{fotoPath:path}]);
+    vig(await f6PrepararFotosProductos([{fotoPath:path}]));
     return {fotoPath:path};
   }
   // Modo local: una imagen muy comprimida puede vivir dentro del respaldo local.
@@ -9478,11 +9586,13 @@ async function f83SectoresFactura(imageBase64,mediaType){
 }
 // REV83_SECTORES_FIN
 async function rev84RevisarRespuesta(ov){
+  const vig=f3Guardia();
   const data=ov._rev84Response;if(!data)return;
-  const memoria=await rev70SincronizarMemoria(f3Estado.comercioId);
+  const memoria=vig(await rev70SincronizarMemoria(f3Estado.comercioId));
   abrirRevisionFactura(data,{memoria});
 }
 async function leerFacturaFoto(file,ov){
+  const vig=f3Guardia();
   if(ov._rev84Reading)return;
   ov._rev84Reading=true;ov._rev84File=file;ov._rev84Response=null;
   const label=$('#facFotoLabel',ov);
@@ -9502,19 +9612,19 @@ async function leerFacturaFoto(file,ov){
     const mime=String(file.type||'').toLowerCase();
     if(!['image/jpeg','image/png','image/webp','image/heic','image/heif'].includes(mime)) throw new Error('FORMATO_IMAGEN_NO_COMPATIBLE');
     if(!f3Estado.comercioId) throw new Error('COMERCIO_NO_DISPONIBLE');
-    const b64=await fileABase64(file);
-    const imageParts=await f83SectoresFactura(b64,mime);
-    const {data,error}=await Promise.race([sb.functions.invoke('leer-factura',{
+    const b64=vig(await fileABase64(file));
+    const imageParts=vig(await f83SectoresFactura(b64,mime));
+    const {data,error}=vig(await Promise.race([sb.functions.invoke('leer-factura',{
       body:{comercioId:f3Estado.comercioId,requestId,imageBase64:b64,mediaType:mime,imageParts,readerContract:'f6-invoice-review-v1'},signal:controller.signal
-    }),new Promise((_,reject)=>{timeout=setTimeout(()=>{controller.abort();reject(Object.assign(new Error('IA_TIEMPO_AGOTADO'),{code:'IA_TIEMPO_AGOTADO'}));},160_000);})]);
+    }),new Promise((_,reject)=>{timeout=setTimeout(()=>{controller.abort();reject(Object.assign(new Error('IA_TIEMPO_AGOTADO'),{code:'IA_TIEMPO_AGOTADO'}));},160_000);})]));
     if(data&&data.iaQuotaMode)ov._rev84QuotaMode=data.iaQuotaMode;
     if(error){
       let detalle=null;
       try{
         const contexto=error.context&&error.context;
-        if(contexto&&typeof contexto.clone==='function') detalle=await contexto.clone().json();
-        else if(contexto&&typeof contexto.json==='function') detalle=await contexto.json();
-      }catch(_e){}
+        if(contexto&&typeof contexto.clone==='function') detalle=vig(await contexto.clone().json());
+        else if(contexto&&typeof contexto.json==='function') detalle=vig(await contexto.json());
+      }catch(_e){vig();}
       if(detalle&&detalle.iaQuotaMode)ov._rev84QuotaMode=detalle.iaQuotaMode;
       const status=Number(error.context&&error.context.status||0);
       const fallback=status===401?'SESION_INVALIDA':status===403?'SIN_PERMISO':status?'IA_NO_DISPONIBLE':'IA_CONEXION_NAVEGADOR';
@@ -9530,8 +9640,9 @@ async function leerFacturaFoto(file,ov){
     f6RegistrarUsoIa(data&&data.iaUsage);
     stage='revision';
     if(estado)estado.textContent='Buscando tus productos…';
-    await rev84RevisarRespuesta(ov);
+    vig(await rev84RevisarRespuesta(ov));
   }catch(e){
+    if(!vig.vigente())return;
     const failure={code:e&&e.code||stage==='revision'&&'IA_REVISION_NO_DISPONIBLE'||e&&e.message,limite:e&&e.limite,status:e&&e.status,diagnostic:e&&e.diagnostic||{stage,requestId}};
     console.error('F6_IA_CLIENT_ERROR',f82DescribirFalloFactura(failure).detail);
     f82MostrarFalloFactura(ov,failure);
@@ -10638,28 +10749,30 @@ function fiadoMensajeCorreccion(error){
   return mensaje.includes('Failed to fetch')||mensaje.includes('Network')?'No se pudo confirmar la respuesta. Reintentá esta misma corrección; se conserva su referencia.':mensaje||'No se pudo confirmar la corrección. Reintentá con la misma referencia.';
 }
 async function fiadoPrepararCorreccion(reanudar=false){
+  const vig=f3Guardia();
   if(!navigator.onLine)throw new Error('Necesitás conexión para corregir un cobro.');
   if(sincronizando||f3Procesando||f32Procesando)throw new Error('Esperá a que termine la sincronización y reintentá.');
-  const persistido=await esperarPersistenciaLocal();
+  const persistido=vig(await esperarPersistenciaLocal());
   if(reanudar)return;
   if(!persistido)throw new Error('Primero hay que confirmar el guardado pendiente de este dispositivo.');
   if(fiadoCobroPendiente)throw new Error('Primero hay que confirmar el guardado del cobro pendiente.');
-  if(f3Activo()&&enLinea)await f3ProcesarOutbox({allowHidden:true});
-  if(pendienteSubir&&!(await subirALaNube()))throw new Error('No se pudo completar la sincronización previa. Reintentá cuando termine.');
+  if(f3Activo()&&enLinea)vig(await f3ProcesarOutbox({allowHidden:true}));
+  if(pendienteSubir&&!(vig(await subirALaNube())))throw new Error('No se pudo completar la sincronización previa. Reintentá cuando termine.');
   if(sincronizando||f3Procesando||f32Procesando||pendienteSubir)throw new Error('Todavía hay datos sincronizándose. Reintentá cuando termine.');
   if(!f3Estado.session||f3Estado.session.estado!=='abierta')throw new Error('Abrí un turno en Caja para registrar la compensación del cobro.');
   const ids=f5SesionIds(f3Estado.session);
-  const sesionRemota=await sb.from('caja_sesiones').select('id').eq('comercio_id',f3Estado.comercioId).eq('id',ids.rootId).maybeSingle();
+  const sesionRemota=vig(await sb.from('caja_sesiones').select('id').eq('comercio_id',f3Estado.comercioId).eq('id',ids.rootId).maybeSingle());
   if(sesionRemota.error)throw sesionRemota.error;
-  if(!sesionRemota.data)await f3AsegurarSesionRemota(f3Estado.session);
+  if(!sesionRemota.data)vig(await f3AsegurarSesionRemota(f3Estado.session));
 }
 async function fiadoAplicarCorreccionServidor(resultado,peticion,seq){
+  const vig=f3Guardia();
   if(cambioLocalSeq!==seq||pendienteSubir)throw new Error('Hay cambios locales nuevos. Sincronizá antes de recuperar el resultado de esta corrección.');
   let puts=resultado.legacy&&Array.isArray(resultado.legacy.puts)?clonarLocal(resultado.legacy.puts):[],deletes=[];
   let revision=resultado.legacy?Number(resultado.legacy.revision):null;
   let estadoRecuperado=null;
   if(resultado.legacy&&Number(resultado.legacy_current_revision||revision)>revision){
-    const nube=await obtenerNube();if(!nube||!nube.db)throw new Error('No se pudo recuperar el estado actual de la cuenta. Reintentá la misma corrección.');
+    const nube=vig(await obtenerNube());if(!nube||!nube.db)throw new Error('No se pudo recuperar el estado actual de la cuenta. Reintentá la misma corrección.');
     const remoto=migrarFormaDb(nube.db);estadoRecuperado=remoto;puts=[];
     SYNC_COLECCIONES.forEach(coleccion=>{const ids=new Set((remoto[coleccion]||[]).map(x=>x.id));(remoto[coleccion]||[]).forEach(valor=>puts.push({coleccion,valor}));(db[coleccion]||[]).filter(x=>!ids.has(x.id)).forEach(x=>deletes.push({coleccion,id:x.id}));});revision=Number(nube.revision);
   }
@@ -10675,10 +10788,10 @@ async function fiadoAplicarCorreccionServidor(resultado,peticion,seq){
     if(clienteOriginal)agregar('clientes',clienteOriginal);
   }
   // Datos entrantes confirmados: no crear otra operación ni reenviar el efecto al servidor.
-  await f32PersistirDatoEntrante({puts,deletes});f32AplicarVisible({puts,deletes});
+  vig(await f32PersistirDatoEntrante({puts,deletes}));f32AplicarVisible({puts,deletes});
   if(estadoRecuperado)db=deepCopy(estadoRecuperado);
   if(revision!==null)revisionNube=revision;
-  pendienteSubir=false;ultimaSync=new Date().toISOString();snapshotLocal=deepCopy(db);ultimaNubeDb=deepCopy(db);await f32PersistirFinalizacion();
+  pendienteSubir=false;ultimaSync=new Date().toISOString();snapshotLocal=deepCopy(db);ultimaNubeDb=deepCopy(db);vig(await f32PersistirFinalizacion());
 }
 function formCorregirPagoFiado(id,accionInicial='corregir'){
   const pagoOriginal=db.pagos.find(p=>p.id===id),cliente=pagoOriginal&&cli(pagoOriginal.clienteId);if(!pagoOriginal||!cliente)return;
@@ -10711,19 +10824,20 @@ function formCorregirPagoFiado(id,accionInicial='corregir'){
       if(!ov.isConnected)return;pintar();
       boton.onclick=async()=>{
         if(ocupado||boton.disabled)return;ocupado=true;error.textContent='';pintar();$$('[data-cerrar]',ov).forEach(b=>b.disabled=true);
+        const vig=f3Guardia();
         try{
-          await fiadoPrepararCorreccion(!!pendiente);
+          vig(await fiadoPrepararCorreccion(!!pendiente));
           const ids=f5SesionIds(f3Estado.session),seq=cambioLocalSeq;
           if(!pendiente){
             const dato=numImportacion(monto.value),payload={pago_id:pagoOriginal._v4id,legacy_pago_id:pagoOriginal.id,accion:accion.value,monto:accion.value==='anular'?0:Math.round(dato.value*100)/100,forma:forma.value,motivo:motivo.value.trim(),device_id:f3Estado.deviceUuid,caja_sesion_id:ids.rootId,session_segment_id:ids.segmentId,legacy_revision:revisionNube};
             pendiente={operationId:'fiado-correccion-'+f3Uuid(),pagoLocalId:id,payload};localStorage.setItem(fiadoClaveCorreccion(),JSON.stringify(pendiente));
           }
           localStorage.setItem(fiadoClaveCorreccion(),JSON.stringify(pendiente));fiadoCorreccionActiva=true;clearTimeout(tGuardar);tGuardar=null;
-          const r=await sb.rpc('corregir_pago_fiado_v1',{p_operation_id:pendiente.operationId,p_comercio_id:f3Estado.comercioId,p_payload:pendiente.payload});if(r.error)throw r.error;if(!r.data?.ok)throw new Error('No se pudo confirmar el resultado.');
-          await fiadoAplicarCorreccionServidor(r.data,pendiente,seq);
+          const r=vig(await sb.rpc('corregir_pago_fiado_v1',{p_operation_id:pendiente.operationId,p_comercio_id:f3Estado.comercioId,p_payload:pendiente.payload}));if(r.error)throw r.error;if(!r.data?.ok)throw new Error('No se pudo confirmar el resultado.');
+          vig(await fiadoAplicarCorreccionServidor(r.data,pendiente,seq));
           const anulado=pendiente.payload.accion==='anular';localStorage.removeItem(fiadoClaveCorreccion());pendiente=null;fiadoCorreccionActiva=false;cerrarModal();render();verCuenta(cliente.id);aviso(anulado?'Cobro anulado. Se restauró la deuda y se ajustó Caja.':'Cobro corregido. La cuenta y Caja incluyen su compensación.','ok');
-        }catch(e){if(e&&e.code==='P0001'&&!String(e.message).includes('IDEMPOTENCY_CONFLICT')){localStorage.removeItem(fiadoClaveCorreccion());pendiente=null;}error.textContent=fiadoMensajeCorreccion(e);estado.textContent=pendiente?'Se conserva la referencia de esta corrección para reintentar sin duplicarla.':'No se modificó ningún cobro.';}
-        finally{fiadoCorreccionActiva=false;ocupado=false;if(ov.isConnected){$$('[data-cerrar]',ov).forEach(b=>b.disabled=false);pintar();render();}}
+        }catch(e){if(!vig.vigente())return;if(e&&e.code==='P0001'&&!String(e.message).includes('IDEMPOTENCY_CONFLICT')){localStorage.removeItem(fiadoClaveCorreccion());pendiente=null;}error.textContent=fiadoMensajeCorreccion(e);estado.textContent=pendiente?'Se conserva la referencia de esta corrección para reintentar sin duplicarla.':'No se modificó ningún cobro.';}
+        finally{if(vig.mismaSesion())fiadoCorreccionActiva=false;ocupado=false;if(vig.vigente()&&ov.isConnected){$$('[data-cerrar]',ov).forEach(b=>b.disabled=false);pintar();render();}}
       };
     }});
 }
@@ -11419,20 +11533,21 @@ function f52ImportesApertura(contexto,moduloCigarros){
     :{general:contexto.quedaGeneral+contexto.quedaCigarros,cigarros:0};
 }
 async function f52ConsultarTraspasoCaja(){
+  const vig=f3Guardia();
   const local=f52UltimoCierreLocal(db.cierres,f3Estado.cajaId);
   if(!(sb&&sesion&&enLinea))return f52ResumenTraspaso(local,true);
   let temporizador;
   try{
-    const {data,error}=await Promise.race([
+    const {data,error}=vig(await Promise.race([
       sb.rpc('ultimo_traspaso_caja_v1',{p_comercio_id:f3Estado.comercioId,p_caja_id:f3Estado.cajaId}),
       new Promise((_,reject)=>{temporizador=setTimeout(()=>reject(new Error('F52_CONSULTA_AGOTADA')),5000);})
-    ]);
+    ]));
     if(error)throw error;
     // Un cierre local todavía en cola es posterior al último cierre remoto conocido.
     if(local&&local.traspasoConfirmado&&local._v4remote!==true&&String(local._v4id||'')!==String(data&&data.id||''))
       return f52ResumenTraspaso(local,false);
     return f52ResumenTraspaso(data,false);
-  }catch(error){
+  }catch(error){vig();
     if(['42501','PGRST301'].includes(f3CodigoError(error)))throw error;
     const resumen=f52ResumenTraspaso(local,true);
     resumen.consultaError=/PGRST202|42883|function .* does not exist/i.test(f3MensajeError(error))?'actualizacion_pendiente':'conexion';
@@ -12412,20 +12527,21 @@ async function backupAuto(){
   return true;
 }
 async function obtenerBackupAuto(){
+  const vig=f3Guardia();
   const cloud=backupCloudScope();
   if(cloud){
     try{
-      const {data,error}=await sb.from(cloud.tabla).select('fecha,db').eq('comercio_id',cloud.id).order('fecha',{ascending:false}).limit(1).maybeSingle();
+      const {data,error}=vig(await sb.from(cloud.tabla).select('fecha,db').eq('comercio_id',cloud.id).order('fecha',{ascending:false}).limit(1).maybeSingle());
       if(error) throw error;
       if(data&&data.db) return {fecha:data.fecha,db:data.db};
-    }catch(e){ console.error('No se pudo leer backup nube:',e); }
+    }catch(e){vig(); console.error('No se pudo leer backup nube:',e); }
   }
-  const local=await leerBackupLocalIdb();
+  const local=vig(await leerBackupLocalIdb());
   if(local) return local;
   // Compatibilidad con copias locales antiguas de F0.
-  const raw=await sGet(BKP);
+  const raw=vig(await sGet(BKP));
   if(!raw) return null;
-  try{return JSON.parse(raw);}catch(e){return null;}
+  try{return JSON.parse(raw);}catch(e){vig();return null;}
 }
 function descargarBackup(){
   const datos={app:'mi-comercio',version:2,fecha:new Date().toISOString(),db};
@@ -13029,13 +13145,13 @@ function f5PintarGestionEmpleados(){
 }
 async function f5CargarGestionEmpleados(forzar=false){
   if(!f5PuedeGestionarEmpleados())return;
-  const comercioId=f3Estado.comercioId;
+  const comercioId=f3Estado.comercioId,vig=f3Guardia();
   if(f5GestionEmpleados.loading||(!forzar&&f5GestionEmpleados.loaded&&f5GestionEmpleados.comercioId===comercioId)){f5PintarGestionEmpleados();return;}
   f5GestionEmpleados={comercioId,codigo:'',items:[],loading:true,loaded:false,error:'',soloActivos:false};f5PintarGestionEmpleados();
   try{
-    const [codigo,lista]=await Promise.all([f5MembersRequest({accion:'codigo_comercio'}),f5ObtenerMiembrosGestion()]);
+    const [codigo,lista]=vig(await Promise.all([f5MembersRequest({accion:'codigo_comercio'}),f5ObtenerMiembrosGestion()]));
     f5GestionEmpleados={comercioId,codigo:String(codigo&&codigo.comercio||''),items:lista.items,loading:false,loaded:true,error:'',soloActivos:lista.soloActivos};
-  }catch(e){f5GestionEmpleados={...f5GestionEmpleados,loading:false,loaded:true,error:'Revisá la conexión e intentá nuevamente.'};}
+  }catch(e){if(!vig.vigente())return;f5GestionEmpleados={...f5GestionEmpleados,loading:false,loaded:true,error:'Revisá la conexión e intentá nuevamente.'};}
   f5PintarGestionEmpleados();
 }
 function f5AbrirCambioClaveEmpleado(miembro){
@@ -13060,12 +13176,13 @@ function f5CrearGuardadoDatosComercio({guardarNombreRemoto,aplicarLocal}){
 }
 /* F5_BUSINESS_CONFIG_CORE_END */
 async function f5GuardarNombreComercioRemoto(nombre){
+  const vig=f3Guardia();
   if(!(sb&&sesion))return {id:null,nombre};
   const comercioId=f3Estado.comercioId;
   if(!comercioId)throw new Error('F5_COMERCIO_GUARDADO_SIN_CONTEXTO');
   if(nombre===f3Estado.comercioNombre)return {id:comercioId,nombre};
   if(!enLinea)throw new Error('F5_COMERCIO_GUARDADO_SIN_CONEXION');
-  const {data,error}=await sb.from('comercios').update({nombre}).eq('id',comercioId).select('id,nombre').maybeSingle();
+  const {data,error}=vig(await sb.from('comercios').update({nombre}).eq('id',comercioId).select('id,nombre').maybeSingle());
   if(error)throw error;
   return data;
 }
@@ -13706,30 +13823,31 @@ function panelDemo(){
 function demo(){ cargarDemo('kiosco'); }
 
 async function revisarCambiosNube(){
+  const vig=f3Guardia();
   if(f61SesionCerrada||!(sb&&sesion&&enLinea)||sincronizando) return;
   if(document.hidden) return;   // pestaña en segundo plano: no gastamos datos ni batería
   try{
     // Primero el sondeo liviano. En la enorme mayoría de los casos no hay nada nuevo
     // y esto termina acá, sin descargar la base.
-    const rev=await obtenerRevisionNube();
+    const rev=vig(await obtenerRevisionNube());
     if(rev===null||rev<=revisionNube) return;
 
-    if(pendienteSubir){ await subirALaNube(); return; }
+    if(pendienteSubir){ vig(await subirALaNube()); return; }
 
     // Recién ahora, con un cambio confirmado, traemos el blob completo.
-    const remoto=await obtenerNube();
+    const remoto=vig(await obtenerNube());
     if(!remoto) return;
 
     // Durante la descarga el mostrador pudo registrar una venta: esa operación vive
     // solo en la db local y adoptar el remoto la borraría. Subimos primero — el CAS
     // ciego va a detectar el conflicto, mergear ambos lados y reintentar.
-    if(pendienteSubir){ await subirALaNube(); return; }
+    if(pendienteSubir){ vig(await subirALaNube()); return; }
 
     const revFinal=Number(remoto.revision)||0;
     if(revFinal<=revisionNube) return;   // pudo haber cambiado entre ambas consultas
     db=migrarFormaDb(remoto.db||{}); revisionNube=revFinal; snapshotLocal=deepCopy(db); ultimaNubeDb=deepCopy(db);
-    ultimaSync=new Date().toISOString(); await guardarLocal(null,{full:true}); render();
-  }catch(e){console.warn('No se pudieron consultar cambios remotos',e);}
+    ultimaSync=new Date().toISOString(); vig(await guardarLocal(null,{full:true})); render();
+  }catch(e){if(!f3EsCambioContexto(e))console.warn('No se pudieron consultar cambios remotos',e);}
 }
 setInterval(revisarCambiosNube,30000);
 // Al volver a la pestaña sincronizamos enseguida, sin esperar el próximo turno del intervalo.
@@ -14009,18 +14127,20 @@ function f32HuboMutacionLocal(firmaAntes,firmaAhora){ return String(firmaAntes)!
  * Un crash entre 1 y 2 sólo repite idempotentemente la fila porque el cursor quedó atrás.
  */
 async function f32PersistirDatoEntrante({puts=[],deletes=[]}){
+  const vig=f3Guardia();
   if(!tieneIndexedDB) throw new Error('F32_INDEXEDDB_REQUERIDO');
   const stores=[...new Set([...puts.map(x=>x.coleccion),...deletes.map(x=>x.coleccion)])];
   if(!stores.length) return true;
   return encolarPersistenciaIdb(async()=>{
-    const d=await abrirIdb();
+    const d=vig(await abrirIdb());
     const tx=d.transaction(stores,'readwrite');
     puts.forEach(x=>tx.objectStore(x.coleccion).put(clonarLocal(x.valor)));
     deletes.forEach(x=>tx.objectStore(x.coleccion).delete(x.id));
-    await idbTx(tx); return true;
+    vig(await idbTx(tx)); return true;
   });
 }
 async function f32PersistirConfigEntranteSinCursor(configPatch,configSyncAt){
+  const vig=f3Guardia();
   if(!tieneIndexedDB) throw new Error('F32_INDEXEDDB_REQUERIDO');
   const meta=estadoMetaIdb();
   meta.config={...(meta.config||{}),...clonarLocal(configPatch||{})};
@@ -14028,26 +14148,27 @@ async function f32PersistirConfigEntranteSinCursor(configPatch,configSyncAt){
   meta.configSync={...(meta.configSync||{})};
   Object.keys(configPatch||{}).forEach(k=>meta.configSync[k]=configSyncAt||new Date().toISOString());
   return encolarPersistenciaIdb(async()=>{
-    const d=await abrirIdb();
+    const d=vig(await abrirIdb());
     const tx=d.transaction(F1_META_STORE,'readwrite');
     tx.objectStore(F1_META_STORE).put({key:'state',value:meta});
-    await idbTx(tx); return true;
+    vig(await idbTx(tx)); return true;
   });
 }
 async function f32PersistirFinalizacion({mutarPull=null}={}){
+  const vig=f3Guardia();
   if(!tieneIndexedDB) throw new Error('F32_INDEXEDDB_REQUERIDO');
   const pull=f32EstadoPull(),pullAntes=clonarLocal(pull);
   if(typeof mutarPull==='function') mutarPull(pull);
   const meta=estadoMetaIdb();
   try{
-    await encolarPersistenciaIdb(async()=>{
-      const d=await abrirIdb();
+    vig(await encolarPersistenciaIdb(async()=>{
+      const d=vig(await abrirIdb());
       const tx=d.transaction(F1_META_STORE,'readwrite');
       tx.objectStore(F1_META_STORE).put({key:'state',value:meta});
       f3PersistirEstadoEnTx(tx);
-      await idbTx(tx); return true;
-    });
-  }catch(e){
+      vig(await idbTx(tx)); return true;
+    }));
+  }catch(e){vig();
     f3Estado.pull=pullAntes;
     throw e;
   }
@@ -14077,19 +14198,21 @@ function f32AplicarVisible({puts=[],deletes=[],configPatch=null,configSyncAt=nul
 }
 
 async function f32LeerOutbox(){
-  const d=await abrirIdb();
+  const vig=f3Guardia();
+  const d=vig(await abrirIdb());
   const tx=d.transaction(F1_OUTBOX_STORE,'readonly');
   const done=idbTx(tx);
-  const rows=await idbReq(tx.objectStore(F1_OUTBOX_STORE).getAll());
-  await done;
+  const rows=vig(await idbReq(tx.objectStore(F1_OUTBOX_STORE).getAll()));
+  vig(await done);
   return rows||[];
 }
 async function f32LeerOutboxEstable(){
+  const vig=f3Guardia();
   // Si guardar() apareció durante la lectura, persistenciasIdbPendientes > 0 y repetimos.
   // Así nunca decidimos "sin pendiente" con una foto anterior a una edición ya visible.
   for(let i=0;i<8;i++){
-    await esperarPersistenciaLocal();
-    const rows=await f32LeerOutbox();
+    vig(await esperarPersistenciaLocal());
+    const rows=vig(await f32LeerOutbox());
     if(Number(persistenciasIdbPendientes)||0) continue;
     return rows;
   }
@@ -14097,6 +14220,7 @@ async function f32LeerOutboxEstable(){
 }
 
 async function f32FetchPagina(spec,cursor,pageSize=200){
+  const vig=f3Guardia();
   const manifest=f5ManifestActual();
   if(manifest&&!f5ProjectionAllows(manifest,spec.tabla))return [];
   const select=f5ProjectionSelect(manifest,spec.tabla,'*');
@@ -14110,17 +14234,18 @@ async function f32FetchPagina(spec,cursor,pageSize=200){
   if(f32CompararCursor(cursor,F32_CURSOR_ZERO)>0){
     q=q.or(`${spec.ts}.gt.${cursor.ts},and(${spec.ts}.eq.${cursor.ts},id.gt.${cursor.id})`);
   }
-  const {data,error}=await q;
+  const {data,error}=vig(await q);
   if(error) throw new Error(`F32_PULL_${spec.tabla.toUpperCase()}:${error.message||error.code||'query'}`);
   return data||[];
 }
 async function f32FetchComboItems(rows){
+  const vig=f3Guardia();
   const ids=(rows||[]).filter(r=>!r.deleted_at).map(r=>r.id);
   if(!ids.length) return [];
   const manifest=f5ManifestActual();
   if(manifest&&!f5ProjectionAllows(manifest,'combo_items'))return [];
-  const {data,error}=await sb.from('combo_items').select(f5ProjectionSelect(manifest,'combo_items','combo_id,producto_id,cantidad'))
-    .eq('comercio_id',f3Estado.comercioId).in('combo_id',ids);
+  const {data,error}=vig(await sb.from('combo_items').select(f5ProjectionSelect(manifest,'combo_items','combo_id,producto_id,cantidad'))
+    .eq('comercio_id',f3Estado.comercioId).in('combo_id',ids));
   if(error) throw new Error(`F32_PULL_COMBO_ITEMS:${error.message||error.code||'query'}`);
   return data||[];
 }
@@ -14130,20 +14255,23 @@ function f32RegistroDiferido(spec,row,extra){
   return {row:clonarLocal(row),extra:clonarLocal(extra||{}),cursor:f32Cursor(row,spec.ts),tabla:spec.tabla,coleccion:spec.coleccion};
 }
 async function f32GuardarFilaDiferida(spec,row,extra,{avanzarCursor=true,contar=true}={}){
+  const vig=f3Guardia();
   const key=f32DiferidoKey(spec,row),reg=f32RegistroDiferido(spec,row,extra),cur=reg.cursor;
-  await f32PersistirFinalizacion({mutarPull:pull=>{
+  vig(await f32PersistirFinalizacion({mutarPull:pull=>{
     const bucket=pull.diferidos[spec.coleccion];
     bucket[key]=f32GuardarDiferidoPuro(bucket[key],reg);
     if(avanzarCursor) f32SetCursor(spec,cur);
     if(contar) pull.stats.diferidos++;
-  }});
+  }}));
   return {aplicados:0,borrados:0,diferidos:1};
 }
 
 async function f32ProcesarFilaRemota(spec,row,extra,{desdeDiferido=false}={}){
+  const vig=f3Guardia();
   if(!row||!row.id) throw new Error('F32_REMOTE_MASTER_INVALIDO');
+  f32ExigirFilaPropia(row);
 
-  const outbox=await f32LeerOutboxEstable();
+  const outbox=vig(await f32LeerOutboxEstable());
   if(f32HayMaestroPendienteEn(outbox,f3Estado.comercioId,row.id)){
     // Si ya estaba diferida, no vuelve a contar ni necesita mover cursor.
     if(desdeDiferido) return {aplicados:0,borrados:0,diferidos:1,retenido:true};
@@ -14158,9 +14286,9 @@ async function f32ProcesarFilaRemota(spec,row,extra,{desdeDiferido=false}={}){
   const deletes=esDelete?[{coleccion:spec.coleccion,id:idLocal,fecha:row.deleted_at||row[spec.ts]||new Date().toISOString()}]:[];
 
   // Fase 1: dato durable, cursor todavía atrás.
-  await f32PersistirDatoEntrante({puts,deletes});
+  vig(await f32PersistirDatoEntrante({puts,deletes}));
   // Una edición local pudo entrar mientras IndexedDB hacía I/O. Dejamos terminar su cola.
-  await esperarPersistenciaLocal();
+  vig(await esperarPersistenciaLocal());
   const firmaAhora=f32FirmaEntidadRemota(spec.coleccion,row,db);
   if(f32HuboMutacionLocal(firmaAntes,firmaAhora)){
     // La escritura local posterior ya volvió a dejar su versión en IndexedDB. Guardamos la
@@ -14179,26 +14307,27 @@ async function f32ProcesarFilaRemota(spec,row,extra,{desdeDiferido=false}={}){
   // Segunda escritura idempotente: si una venta local había reescrito el store durante la
   // fase 1, ahora quedan juntos metadata remota + stock/saldo más reciente. Una operación
   // posterior a este punto se encola después y, por causalidad, tiene derecho a ganar.
-  await f32PersistirDatoEntrante({puts:putsFinal,deletes:deletesFinal});
+  vig(await f32PersistirDatoEntrante({puts:putsFinal,deletes:deletesFinal}));
   const cur=f32Cursor(row,spec.ts),key=f32DiferidoKey(spec,row);
-  await f32PersistirFinalizacion({mutarPull:pull=>{
+  vig(await f32PersistirFinalizacion({mutarPull:pull=>{
     if(!desdeDiferido) f32SetCursor(spec,cur);
     if(desdeDiferido) delete pull.diferidos[spec.coleccion][key];
     pull.stats.aplicados+=puts.length;pull.stats.borrados+=deletes.length;
-  }});
+  }}));
   return {aplicados:puts.length,borrados:deletes.length,diferidos:0};
 }
 
 async function f32PullSpec(spec,{pageSize=200,maxPages=100}={}){
+  const vig=f3Guardia();
   let paginas=0,total={aplicados:0,borrados:0,diferidos:0};
   while(paginas<maxPages){
     const cursor=f32CursorActual(spec);
-    const rows=await f32FetchPagina(spec,cursor,pageSize);
+    const rows=vig(await f32FetchPagina(spec,cursor,pageSize));
     if(!rows.length) break;
-    const extra=spec.coleccion==='combos'?{comboItems:await f32FetchComboItems(rows)}:{};
+    const extra=spec.coleccion==='combos'?{comboItems:vig(await f32FetchComboItems(rows))}:{};
     // Fila por fila: el cursor sólo avanza tras aplicar durablemente o guardar la fila diferida.
     for(const row of rows){
-      const r=await f32ProcesarFilaRemota(spec,row,extra);
+      const r=vig(await f32ProcesarFilaRemota(spec,row,extra));
       total.aplicados+=r.aplicados;total.borrados+=r.borrados;total.diferidos+=r.diferidos;
     }
     paginas++;
@@ -14210,24 +14339,27 @@ async function f32PullSpec(spec,{pageSize=200,maxPages=100}={}){
 }
 
 async function f32GuardarConfigDiferida(data,remotoTs,{contar=true}={}){
-  await f32PersistirFinalizacion({mutarPull:p=>{
+  const vig=f3Guardia();
+  vig(await f32PersistirFinalizacion({mutarPull:p=>{
     p.diferidos.config={row:clonarLocal(data),cursor:{ts:remotoTs,id:f3Estado.comercioId}};
     p.configUpdatedAt=remotoTs;
     if(contar) p.stats.diferidos++;
-  }});
+  }}));
   return {aplicado:0,diferido:1};
 }
 async function f32ProcesarConfigRemota(data,{desdeDiferido=false}={}){
+  const vig=f3Guardia();
+  f32ExigirFilaPropia(data);
   const remotoTs=f32Iso(data.updated_at);
-  const outbox=await f32LeerOutboxEstable();
+  const outbox=vig(await f32LeerOutboxEstable());
   if(f32HayMaestroPendienteEn(outbox,f3Estado.comercioId,f3Estado.comercioId)){
     if(desdeDiferido) return {aplicado:0,diferido:1,retenido:true};
     return f32GuardarConfigDiferida(data,remotoTs);
   }
   const firmaAntes=f32FirmaConfigLocal(db.config);
   const patch=f32MapConfigParcial(data);
-  await f32PersistirConfigEntranteSinCursor(patch,remotoTs);
-  await esperarPersistenciaLocal();
+  vig(await f32PersistirConfigEntranteSinCursor(patch,remotoTs));
+  vig(await esperarPersistenciaLocal());
   const firmaAhora=f32FirmaConfigLocal(db.config);
   if(f32HuboMutacionLocal(firmaAntes,firmaAhora)){
     return f32GuardarConfigDiferida(data,remotoTs,{contar:!desdeDiferido});
@@ -14235,18 +14367,19 @@ async function f32ProcesarConfigRemota(data,{desdeDiferido=false}={}){
   f32AplicarVisible({configPatch:patch,configSyncAt:remotoTs});
   // Igual que con maestros: reescribimos config ya visible antes de avanzar el cursor.
   // Un nroVenta nuevo ocurrido después se persistirá detrás y no se pierde.
-  await f32PersistirConfigEntranteSinCursor(patch,remotoTs);
-  await f32PersistirFinalizacion({mutarPull:p=>{
+  vig(await f32PersistirConfigEntranteSinCursor(patch,remotoTs));
+  vig(await f32PersistirFinalizacion({mutarPull:p=>{
     p.configUpdatedAt=remotoTs;
     if(desdeDiferido) p.diferidos.config=null;
     p.stats.aplicados++;
-  }});
+  }}));
   return {aplicado:1,diferido:0};
 }
 async function f32PullConfig(){
+  const vig=f3Guardia();
   const manifest=f5ManifestActual();
   if(manifest&&!f5ProjectionAllows(manifest,'comercio_configuracion'))return {aplicado:0,diferido:0};
-  const {data,error}=await sb.from('comercio_configuracion').select(f5ProjectionSelect(manifest,'comercio_configuracion','*')).eq('comercio_id',f3Estado.comercioId).maybeSingle();
+  const {data,error}=vig(await sb.from('comercio_configuracion').select(f5ProjectionSelect(manifest,'comercio_configuracion','*')).eq('comercio_id',f3Estado.comercioId).maybeSingle());
   if(error) throw new Error(`F32_PULL_CONFIG:${error.message||error.code||'query'}`);
   if(!data) return {aplicado:0,diferido:0};
   const pull=f32EstadoPull(),remotoTs=f32Iso(data.updated_at);
@@ -14255,38 +14388,45 @@ async function f32PullConfig(){
 }
 
 async function f32DrenarDiferidos(){
+  const vig=f3Guardia();
   const pull=f32EstadoPull();
   let aplicados=0,borrados=0;
-  for(const spec of F32_MASTER_SPECS){
-    const bucket=pull.diferidos[spec.coleccion]||{};
-    for(const [key,reg] of Object.entries({...bucket})){
-      const r=await f32ProcesarFilaRemota(spec,reg.row,reg.extra||{},{desdeDiferido:true});
-      if(r.retenido) continue;
-      aplicados+=r.aplicados;borrados+=r.borrados;
-      // f32ProcesarFilaRemota elimina key sólo si logró aplicar. Si una carrera nueva lo
-      // volvió a diferir, f32GuardarFilaDiferida conserva el registro.
-      void key;
+  // Si cambia el comercio abierto, se detiene acá: lo que falta sigue en la base de su dueño.
+  try{
+    for(const spec of F32_MASTER_SPECS){
+      const bucket=pull.diferidos[spec.coleccion]||{};
+      for(const [key,reg] of Object.entries({...bucket})){
+        if(f32FilaAjena(reg.row)){delete bucket[key];continue;}
+        const r=vig(await f32ProcesarFilaRemota(spec,reg.row,reg.extra||{},{desdeDiferido:true}));
+        if(r.retenido) continue;
+        aplicados+=r.aplicados;borrados+=r.borrados;
+        // f32ProcesarFilaRemota elimina key sólo si logró aplicar. Si una carrera nueva lo
+        // volvió a diferir, f32GuardarFilaDiferida conserva el registro.
+        void key;
+      }
     }
-  }
-  if(pull.diferidos.config){
-    const r=await f32ProcesarConfigRemota(pull.diferidos.config.row,{desdeDiferido:true});
-    if(!r.retenido) aplicados+=r.aplicado;
-  }
+    if(pull.diferidos.config&&f32FilaAjena(pull.diferidos.config.row))pull.diferidos.config=null;
+    if(pull.diferidos.config){
+      const r=vig(await f32ProcesarConfigRemota(pull.diferidos.config.row,{desdeDiferido:true}));
+      if(!r.retenido) aplicados+=r.aplicado;
+    }
+  }catch(e){if(!f3EsCambioContexto(e))throw e;}
   return {aplicados,borrados};
 }
 
 async function f32PullMaestrosV4(opts={}){
+  const vig=f3Guardia();
   if(!sb||!sesion||!enLinea||!f3Activo()||!f3Estado.comercioId) return {ok:false,skip:true};
   const pull=f32EstadoPull();
   const total={aplicados:0,borrados:0,diferidos:0,paginas:0};
   try{
-    const dren=await f32DrenarDiferidos();
+    const dren=vig(await f32DrenarDiferidos());
     total.aplicados+=dren.aplicados;total.borrados+=dren.borrados;
     for(const spec of F32_MASTER_SPECS){
-      const r=await f32PullSpec(spec,opts);
+      const r=vig(await f32PullSpec(spec,opts));
       total.aplicados+=r.aplicados;total.borrados+=r.borrados;total.diferidos+=r.diferidos;total.paginas+=r.paginas;
     }
-    const cfg=await f32PullConfig();
+    const cfg=vig(await f32PullConfig());
     total.aplicados+=cfg.aplicado;total.diferidos+=cfg.diferido;
     if(f3Estado.comercioNombre&&db.config.nombre!==f3Estado.comercioNombre){
       db.config.nombre=f3Estado.comercioNombre;
@@ -14297,12 +14437,12 @@ async function f32PullMaestrosV4(opts={}){
       total.aplicados++;
     }
     pull.lastPullAt=new Date().toISOString();pull.lastError=null;pull.stats.ciclos++;
-    await f32PersistirFinalizacion();
+    vig(await f32PersistirFinalizacion());
     if(typeof render==='function'&&(total.aplicados||total.borrados)) render();
     return {ok:true,...total};
-  }catch(e){
+  }catch(e){vig();
     pull.lastError=String(e&&e.message||e);
-    try{await f32PersistirFinalizacion();}catch(_e){}
+    try{vig(await f32PersistirFinalizacion());}catch(_e){vig();}
     throw e;
   }
 }
@@ -14381,6 +14521,7 @@ function f32bCursorKey(spec){ return spec&&spec.cursorKey||spec.tabla; }
 function f32bCursorActual(spec){ return f32bEstado().cursores[f32bCursorKey(spec)]||F32_CURSOR_ZERO; }
 function f32bSetCursor(spec,cursor){ f32bEstado().cursores[f32bCursorKey(spec)]={ts:cursor.ts,id:cursor.id}; }
 async function f32bFetchPagina(spec,cursor,pageSize=200){
+  const vig=f3Guardia();
   // La mayoría usa el fetch probado de Slice A. Los streams con cursorKey/nonNullTs
   // necesitan consulta propia para poder leer dos cronologías de la misma tabla.
   if(!spec.cursorKey&&!spec.nonNullTs) return f32FetchPagina(spec,cursor,pageSize);
@@ -14395,7 +14536,7 @@ async function f32bFetchPagina(spec,cursor,pageSize=200){
   if(f32CompararCursor(cursor,F32_CURSOR_ZERO)>0){
     q=q.or(`${spec.ts}.gt.${cursor.ts},and(${spec.ts}.eq.${cursor.ts},id.gt.${cursor.id})`);
   }
-  const {data,error}=await q;
+  const {data,error}=vig(await q);
   if(error) throw new Error(`F32B_PULL_${spec.tabla.toUpperCase()}:${error.message||error.code||'query'}`);
   // Defensa adicional para mocks/clientes sin .not(): nunca dejamos entrar null al cursor resuelto.
   return (data||[]).filter(r=>!spec.nonNullTs||r[spec.ts]);
@@ -14574,48 +14715,50 @@ function f32bMapOperacion(spec,row,extra,base=db){
 }
 
 async function f32bFetchVentaExtras(rows){
+  const vig=f3Guardia();
   const ids=(rows||[]).map(r=>r.id);if(!ids.length)return {items:[],componentes:[],pagos:[]};
   const manifest=f5ManifestActual();
-  let q=await sb.from('venta_items').select(f5ProjectionSelect(manifest,'venta_items','*')).eq('comercio_id',f3Estado.comercioId).in('venta_id',ids);
+  let q=vig(await sb.from('venta_items').select(f5ProjectionSelect(manifest,'venta_items','*')).eq('comercio_id',f3Estado.comercioId).in('venta_id',ids));
   if(q.error) throw new Error(`F32B_PULL_VENTA_ITEMS:${q.error.message||q.error.code||'query'}`);
   const items=q.data||[],itemIds=items.map(x=>x.id);let componentes=[];
   if(itemIds.length){
-    q=await sb.from('venta_item_componentes').select(f5ProjectionSelect(manifest,'venta_item_componentes','*')).eq('comercio_id',f3Estado.comercioId).in('venta_item_id',itemIds);
+    q=vig(await sb.from('venta_item_componentes').select(f5ProjectionSelect(manifest,'venta_item_componentes','*')).eq('comercio_id',f3Estado.comercioId).in('venta_item_id',itemIds));
     if(q.error) throw new Error(`F32B_PULL_VENTA_COMPONENTES:${q.error.message||q.error.code||'query'}`);
     componentes=q.data||[];
   }
-  q=await sb.from('venta_pagos').select(f5ProjectionSelect(manifest,'venta_pagos','*')).eq('comercio_id',f3Estado.comercioId).in('venta_id',ids);
+  q=vig(await sb.from('venta_pagos').select(f5ProjectionSelect(manifest,'venta_pagos','*')).eq('comercio_id',f3Estado.comercioId).in('venta_id',ids));
   if(q.error) throw new Error(`F32B_PULL_VENTA_PAGOS:${q.error.message||q.error.code||'query'}`);
   return {items,componentes,pagos:q.data||[]};
 }
 async function f32bFetchCierreExtras(rows){
+  const vig=f3Guardia();
   const ids=(rows||[]).map(r=>r.id),sesIds=[...new Set((rows||[]).map(r=>r.caja_sesion_id).filter(Boolean))];
   const segmentoIds=[...new Set((rows||[]).map(r=>r.session_segment_id).filter(Boolean))];
   if(!ids.length)return {sesiones:[],segmentos:[],traspasos:[],miembros:[],links:{ventas:[],pagos:[],egresos:[]}};
   let sesiones=[];
   if(sesIds.length){
-    const q=await sb.from('caja_sesiones').select('id,caja_id,device_id,opened_at_device').eq('comercio_id',f3Estado.comercioId).in('id',sesIds);
+    const q=vig(await sb.from('caja_sesiones').select('id,caja_id,device_id,opened_at_device').eq('comercio_id',f3Estado.comercioId).in('id',sesIds));
     if(q.error) throw new Error(`F32B_PULL_SESIONES:${q.error.message||q.error.code||'query'}`);sesiones=q.data||[];
   }
-  const traspasoQuery=await sb.from('cierres_caja').select('id,cerrado_por,responsable_nombre,retiro_general,retiro_cigarros,queda_general,queda_cigarros,modelo_caja,apartado_cigarrillos,rev52_meta_alerta').eq('comercio_id',f3Estado.comercioId).in('id',ids);
+  const traspasoQuery=vig(await sb.from('cierres_caja').select('id,cerrado_por,responsable_nombre,retiro_general,retiro_cigarros,queda_general,queda_cigarros,modelo_caja,apartado_cigarrillos,rev52_meta_alerta').eq('comercio_id',f3Estado.comercioId).in('id',ids));
   if(traspasoQuery.error)throw new Error(`F32B_PULL_TRASPASOS:${traspasoQuery.error.message||traspasoQuery.error.code||'query'}`);
   let miembros=[];
   const actores=[...new Set((traspasoQuery.data||[]).map(x=>x.cerrado_por).filter(Boolean))];
   if(actores.length){
-    const q=await sb.from('comercio_miembros').select('user_id,nombre_mostrado').eq('comercio_id',f3Estado.comercioId).in('user_id',actores);
+    const q=vig(await sb.from('comercio_miembros').select('user_id,nombre_mostrado').eq('comercio_id',f3Estado.comercioId).in('user_id',actores));
     if(q.error)throw new Error(`F32B_PULL_RESPONSABLES:${q.error.message||q.error.code||'query'}`);
     miembros=q.data||[];
   }
   let segmentos=[];
   if(segmentoIds.length){
-    const q=await sb.from('caja_sesion_segmentos').select('segment_id,opened_at_device,apertura_diferencia_general,apertura_diferencia_cigarros,apertura_motivo,apertura_requiere_revision,rev52_meta_alerta')
-      .eq('comercio_id',f3Estado.comercioId).in('segment_id',segmentoIds);
+    const q=vig(await sb.from('caja_sesion_segmentos').select('segment_id,opened_at_device,apertura_diferencia_general,apertura_diferencia_cigarros,apertura_motivo,apertura_requiere_revision,rev52_meta_alerta')
+      .eq('comercio_id',f3Estado.comercioId).in('segment_id',segmentoIds));
     if(q.error)throw new Error(`F32B_PULL_APERTURAS:${q.error.message||q.error.code||'query'}`);
     segmentos=q.data||[];
   }
   const links={};
   for(const [k,t] of [['ventas','cierre_ventas'],['pagos','cierre_pagos_fiado'],['egresos','cierre_egresos']]){
-    const q=await sb.from(t).select(f5ProjectionSelect(f5ManifestActual(),t,'*')).eq('comercio_id',f3Estado.comercioId).in('cierre_id',ids);
+    const q=vig(await sb.from(t).select(f5ProjectionSelect(f5ManifestActual(),t,'*')).eq('comercio_id',f3Estado.comercioId).in('cierre_id',ids));
     if(q.error) throw new Error(`F32B_PULL_${t.toUpperCase()}:${q.error.message||q.error.code||'query'}`);
     links[k]=q.data||[];
   }
@@ -14637,29 +14780,34 @@ function f32bAplicarVisible(payload){
   f32AplicarVisible(payload);
 }
 async function f32bAvanzarOmitida(spec,row,stat='propiosOmitidos'){
+  const vig=f3Guardia();
   const cur=f32Cursor(row,spec.ts);
-  await f32PersistirFinalizacion({mutarPull:p=>{f32bEstado();f32bSetCursor(spec,cur);p.stats[stat]=(Number(p.stats[stat])||0)+1;}});
+  vig(await f32PersistirFinalizacion({mutarPull:p=>{f32bEstado();f32bSetCursor(spec,cur);p.stats[stat]=(Number(p.stats[stat])||0)+1;}}));
   return {aplicados:0,borrados:0,diferidos:0,propiosOmitidos:stat==='propiosOmitidos'?1:0};
 }
 async function f32bGuardarAnulacionDiferida(spec,row,{avanzarCursor=true,contar=true}={}){
+  const vig=f3Guardia();
   const cur=f32Cursor(row,spec.ts),key=String(row.id);
-  await f32PersistirFinalizacion({mutarPull:p=>{
+  vig(await f32PersistirFinalizacion({mutarPull:p=>{
     f32bEstado();p.diferidosOperativos.venta_anulaciones[key]={row:clonarLocal(row),cursor:cur};
     if(avanzarCursor)f32bSetCursor(spec,cur);if(contar)p.stats.diferidos=(Number(p.stats.diferidos)||0)+1;
-  }});
+  }}));
   return {aplicados:0,borrados:0,diferidos:1};
 }
 async function f32bGuardarCierreAjusteDiferido(spec,row,{avanzarCursor=true,contar=true}={}){
+  const vig=f3Guardia();
   const cur=f32Cursor(row,spec.ts),key=`${spec.kind}:${row.id}`;
-  await f32PersistirFinalizacion({mutarPull:p=>{
+  vig(await f32PersistirFinalizacion({mutarPull:p=>{
     f32bEstado();p.diferidosOperativos.cierre_ajustes[key]={row:clonarLocal(row),cursor:cur,kind:spec.kind};
     if(avanzarCursor)f32bSetCursor(spec,cur);if(contar)p.stats.diferidos=(Number(p.stats.diferidos)||0)+1;
-  }});
+  }}));
   return {aplicados:0,borrados:0,diferidos:1};
 }
 
 async function f32bProcesarFila(spec,row,extra,{desdeDiferido=false}={}){
+  const vig=f3Guardia();
   if(!row||!row.id) throw new Error('F32B_REMOTE_OPERATION_INVALIDA');
+  f32ExigirFilaPropia(row);
   f32bEstado();
   const deviceIdFila=f32bDeviceFila(spec,row,extra);
 
@@ -14680,17 +14828,17 @@ async function f32bProcesarFila(spec,row,extra,{desdeDiferido=false}={}){
       return f32bGuardarAnulacionDiferida(spec,row);
     }
     const nueva=f32bAplicarAnulacionVentaPura(venta,row);
-    await f32PersistirDatoEntrante({puts:[{coleccion:'ventas',valor:nueva}]});
-    await esperarPersistenciaLocal();
+    vig(await f32PersistirDatoEntrante({puts:[{coleccion:'ventas',valor:nueva}]}));
+    vig(await esperarPersistenciaLocal());
     const actual=f32BuscarLocalV4('ventas',row.venta_id,db);
     const final=actual?f32bAplicarAnulacionVentaPura(actual,row):nueva;
     f32bAplicarVisible({puts:[{coleccion:'ventas',valor:final}]});
-    await f32PersistirDatoEntrante({puts:[{coleccion:'ventas',valor:final}]});
+    vig(await f32PersistirDatoEntrante({puts:[{coleccion:'ventas',valor:final}]}));
     const cur=f32Cursor(row,spec.ts),key=String(row.id);
-    await f32PersistirFinalizacion({mutarPull:p=>{
+    vig(await f32PersistirFinalizacion({mutarPull:p=>{
       f32bEstado();if(!desdeDiferido)f32bSetCursor(spec,cur);else delete p.diferidosOperativos.venta_anulaciones[key];
       p.stats.operacionesAplicadas++;p.stats.aplicados=(Number(p.stats.aplicados)||0)+1;
-    }});
+    }}));
     return {aplicados:1,borrados:0,diferidos:0};
   }
 
@@ -14701,13 +14849,13 @@ async function f32bProcesarFila(spec,row,extra,{desdeDiferido=false}={}){
       return f32bGuardarCierreAjusteDiferido(spec,row);
     }
     const final=f32bAplicarAjusteCierrePuro(cierre,row);
-    await f32PersistirDatoEntrante({puts:[{coleccion:'cierres',valor:final}]});
+    vig(await f32PersistirDatoEntrante({puts:[{coleccion:'cierres',valor:final}]}));
     f32bAplicarVisible({puts:[{coleccion:'cierres',valor:final}]});
     const cur=f32Cursor(row,spec.ts),key=`${spec.kind}:${row.id}`;
-    await f32PersistirFinalizacion({mutarPull:p=>{
+    vig(await f32PersistirFinalizacion({mutarPull:p=>{
       f32bEstado();if(!desdeDiferido)f32bSetCursor(spec,cur);else delete p.diferidosOperativos.cierre_ajustes[key];
       p.stats.operacionesAplicadas++;p.stats.cierreAjustesAplicados++;p.stats.aplicados=(Number(p.stats.aplicados)||0)+1;
-    }});
+    }}));
     return {aplicados:1,borrados:0,diferidos:0};
   }
 
@@ -14726,16 +14874,16 @@ async function f32bProcesarFila(spec,row,extra,{desdeDiferido=false}={}){
   if(spec.kind==='egreso_reversion'){
     const eg=f32BuscarLocalV4('egresos',row.egreso_id,db),cur=f32Cursor(row,spec.ts);
     if(eg){
-      await f32PersistirDatoEntrante({deletes:[{coleccion:'egresos',id:eg.id}]});
+      vig(await f32PersistirDatoEntrante({deletes:[{coleccion:'egresos',id:eg.id}]}));
       f32bAplicarVisible({deletes:[{coleccion:'egresos',id:eg.id,fecha:row.received_at_server||row.occurred_at_device||new Date().toISOString()}]});
     }
-    await f32PersistirFinalizacion({mutarPull:p=>{
+    vig(await f32PersistirFinalizacion({mutarPull:p=>{
       f32bEstado();f32bSetCursor(spec,cur);
       const anterior=p.reversionesEgreso[String(row.egreso_id)]||{};
       p.reversionesEgreso[String(row.egreso_id)]={...anterior,reversionId:row.id,deviceId:row.device_id||'',
         localId:(eg&&eg.id)||anterior.localId||'',at:row.received_at_server||row.occurred_at_device||''};
       p.stats.operacionesAplicadas++;p.stats.reversionesProyectadas++;if(eg)p.stats.borrados=(Number(p.stats.borrados)||0)+1;
-    }});
+    }}));
     return {aplicados:0,borrados:eg?1:0,diferidos:0};
   }
 
@@ -14746,39 +14894,43 @@ async function f32bProcesarFila(spec,row,extra,{desdeDiferido=false}={}){
   }
 
   const mapped=f32bMapOperacion(spec,row,extra,db);
-  await f32PersistirDatoEntrante({puts:[{coleccion:spec.coleccion,valor:mapped}]});
+  vig(await f32PersistirDatoEntrante({puts:[{coleccion:spec.coleccion,valor:mapped}]}));
   f32bAplicarVisible({puts:[{coleccion:spec.coleccion,valor:mapped}]});
   const cur=f32Cursor(row,spec.ts);
-  await f32PersistirFinalizacion({mutarPull:p=>{
+  vig(await f32PersistirFinalizacion({mutarPull:p=>{
     f32bEstado();f32bSetCursor(spec,cur);p.stats.operacionesAplicadas++;p.stats.aplicados=(Number(p.stats.aplicados)||0)+1;
-  }});
+  }}));
   return {aplicados:1,borrados:0,diferidos:0};
 }
 
 async function f32bDrenarDiferidos(){
+  const vig=f3Guardia();
   f32bEstado();let aplicados=0,retenidos=0;
   const ventaBucket={...f32EstadoPull().diferidosOperativos.venta_anulaciones};
   const ventaSpec=F32B_OPERATION_SPECS.find(x=>x.kind==='venta_anulacion');
-  for(const reg of Object.values(ventaBucket)){
-    const r=await f32bProcesarFila(ventaSpec,reg.row,{}, {desdeDiferido:true});
+  for(const [key,reg] of Object.entries(ventaBucket)){
+    if(f32FilaAjena(reg.row)){delete f32EstadoPull().diferidosOperativos.venta_anulaciones[key];continue;}
+    const r=vig(await f32bProcesarFila(ventaSpec,reg.row,{}, {desdeDiferido:true}));
     if(r.retenido)retenidos++;else aplicados+=Number(r.aplicados)||0;
   }
   const cierreBucket={...f32EstadoPull().diferidosOperativos.cierre_ajustes};
-  for(const reg of Object.values(cierreBucket)){
+  for(const [key,reg] of Object.entries(cierreBucket)){
+    if(f32FilaAjena(reg.row)){delete f32EstadoPull().diferidosOperativos.cierre_ajustes[key];continue;}
     const spec=F32B_OPERATION_SPECS.find(x=>x.kind===reg.kind);
     if(!spec){retenidos++;continue;}
-    const r=await f32bProcesarFila(spec,reg.row,{}, {desdeDiferido:true});
+    const r=vig(await f32bProcesarFila(spec,reg.row,{}, {desdeDiferido:true}));
     if(r.retenido)retenidos++;else aplicados+=Number(r.aplicados)||0;
   }
   return {aplicados,retenidos};
 }
 async function f32bPullSpec(spec,{pageSize=200,maxPages=100}={}){
+  const vig=f3Guardia();
   let paginas=0,total={aplicados:0,borrados:0,diferidos:0,propiosOmitidos:0};
   while(paginas<maxPages){
-    const cursor=f32bCursorActual(spec),rows=await f32bFetchPagina(spec,cursor,pageSize);if(!rows.length)break;
-    const extra=await f32bFetchExtras(spec,rows);
+    const cursor=f32bCursorActual(spec),rows=vig(await f32bFetchPagina(spec,cursor,pageSize));if(!rows.length)break;
+    const extra=vig(await f32bFetchExtras(spec,rows));
     for(const row of rows){
-      const r=await f32bProcesarFila(spec,row,extra);
+      const r=vig(await f32bProcesarFila(spec,row,extra));
       for(const k of Object.keys(total))total[k]+=Number(r[k])||0;
     }
     paginas++;if(rows.length<pageSize)break;
@@ -14787,57 +14939,61 @@ async function f32bPullSpec(spec,{pageSize=200,maxPages=100}={}){
   // ya durable y permite que el orquestador imponga barreras entre streams dependientes.
   let capped=false;
   if(paginas>=maxPages){
-    const mas=await f32bFetchPagina(spec,f32bCursorActual(spec),1);
+    const mas=vig(await f32bFetchPagina(spec,f32bCursorActual(spec),1));
     capped=mas.length>0;
   }
   return {...total,paginas,capped};
 }
 async function f32PullOperacionesV4(opts={}){
+  const vig=f3Guardia();
   if(!sb||!sesion||!enLinea||!f3Activo()||!f3Estado.comercioId) return {ok:false,skip:true};
   f32bEstado();
   const total={aplicados:0,borrados:0,diferidos:0,propiosOmitidos:0,paginas:0,capped:false,cappedAt:null};
   try{
-    const pre=await f32bDrenarDiferidos();total.aplicados+=pre.aplicados;
+    const pre=vig(await f32bDrenarDiferidos());total.aplicados+=pre.aplicados;
     for(const spec of F32B_OPERATION_SPECS){
-      const r=await f32bPullSpec(spec,opts);
+      const r=vig(await f32bPullSpec(spec,opts));
       for(const k of ['aplicados','borrados','diferidos','propiosOmitidos','paginas'])total[k]+=Number(r[k])||0;
       if(spec.kind==='venta'||spec.kind==='cierre'){
-        const d=await f32bDrenarDiferidos();total.aplicados+=d.aplicados;
+        const d=vig(await f32bDrenarDiferidos());total.aplicados+=d.aplicados;
       }
       // Barrera causal: si un stream anterior quedó incompleto, no procesamos streams
       // dependientes con referencias todavía no materializadas (movimientos/cierres/etc.).
       if(r.capped){total.capped=true;total.cappedAt=f32bCursorKey(spec);break;}
     }
-    await f32PersistirFinalizacion({mutarPull:p=>{f32bEstado();p.stats.ciclosOperativos++;p.lastError=null;}});
+    vig(await f32PersistirFinalizacion({mutarPull:p=>{f32bEstado();p.stats.ciclosOperativos++;p.lastError=null;}}));
     return {ok:true,...total};
-  }catch(e){
+  }catch(e){vig();
     f32EstadoPull().lastError=String(e&&e.message||e);
-    try{await f32PersistirFinalizacion();}catch(_e){}
+    try{vig(await f32PersistirFinalizacion());}catch(_e){vig();}
     throw e;
   }
 }
 async function f32bHayMasMaestrosRemotos(){
+  const vig=f3Guardia();
   for(const spec of F32_MASTER_SPECS){
-    const rows=await f32FetchPagina(spec,f32CursorActual(spec),1);
+    const rows=vig(await f32FetchPagina(spec,f32CursorActual(spec),1));
     if(rows.length)return true;
   }
   return false;
 }
 async function f32bDrenarMaestrosAntesOperaciones(opts={}){
+  const vig=f3Guardia();
   const maxRounds=Math.max(1,Number(opts.maxMasterDrainRounds)||50);
   const total={ok:true,aplicados:0,borrados:0,diferidos:0,paginas:0,rondas:0};
   for(let i=0;i<maxRounds;i++){
-    const r=await f32PullMaestrosV4(opts);total.rondas++;
+    const r=vig(await f32PullMaestrosV4(opts));total.rondas++;
     for(const k of ['aplicados','borrados','diferidos','paginas'])total[k]+=Number(r&&r[k])||0;
-    if(!(await f32bHayMasMaestrosRemotos()))return {...total,completo:true};
+    if(!(vig(await f32bHayMasMaestrosRemotos())))return {...total,completo:true};
   }
   throw new Error('F32B_MAESTROS_CATCHUP_INCOMPLETO');
 }
 async function f32bDrenarOperacionesCompleto(opts={}){
+  const vig=f3Guardia();
   const maxRounds=Math.max(1,Number(opts.maxOperationalDrainRounds)||50);
   const total={ok:true,aplicados:0,borrados:0,diferidos:0,propiosOmitidos:0,paginas:0,rondas:0};
   for(let i=0;i<maxRounds;i++){
-    const r=await f32PullOperacionesV4(opts);total.rondas++;
+    const r=vig(await f32PullOperacionesV4(opts));total.rondas++;
     for(const k of ['aplicados','borrados','diferidos','propiosOmitidos','paginas'])total[k]+=Number(r&&r[k])||0;
     if(!r.capped)return {...total,completo:true,capped:false,cappedAt:null};
   }
@@ -14846,6 +15002,7 @@ async function f32bDrenarOperacionesCompleto(opts={}){
 let f32RevisionLocalInicialScope='';
 let f32RecuperacionReplay=false;
 async function f32RecuperarCursoresSiFaltanDatos(){
+  const vig=f3Guardia();
   const pull=f32EstadoPull();
   if(pull.recuperacionPendiente===true)return true;
   const manifest=typeof f5ManifestActual==='function'?f5ManifestActual():null;
@@ -14857,15 +15014,15 @@ async function f32RecuperarCursoresSiFaltanDatos(){
   ];
   // La revisión se hace tras el pull ordinario y con el alcance de la misma
   // proyección. Las consultas son independientes para no sumar esperas de red.
-  const recuentos=await Promise.all(fuentes.filter(fuente=>!manifest||f5ProjectionAllows(manifest,fuente.tabla)).map(async fuente=>{
+  const recuentos=vig(await Promise.all(fuentes.filter(fuente=>!manifest||f5ProjectionAllows(manifest,fuente.tabla)).map(async fuente=>{
     const locales=Array.isArray(db[fuente.coleccion])?db[fuente.coleccion].length:0;
     let consulta=sb.from(fuente.tabla).select('id',{count:'exact',head:true}).eq('comercio_id',f3Estado.comercioId);
     if(manifest&&f5ProjectionScope(manifest,fuente.tabla)==='device'&&f3Estado.deviceUuid)consulta=consulta.eq('device_id',f3Estado.deviceUuid);
     if(fuente.soloActivos)consulta=consulta.is('deleted_at',null);
-    const {count,error}=await consulta;
+    const {count,error}=vig(await consulta);
     if(error)throw new Error(`F32_RECUPERACION_${fuente.tabla.toUpperCase()}:${error.message||error.code||'query'}`);
     return {tabla:fuente.tabla,faltan:(Number(count)||0)>locales};
-  }));
+  })));
   const faltantes=recuentos.filter(x=>x.faltan).map(x=>x.tabla);
   if(!faltantes.length)return false;
   // Si faltan ventas, rehacer los streams operativos en orden para que stock,
@@ -14878,14 +15035,15 @@ async function f32RecuperarCursoresSiFaltanDatos(){
   }
   // Maestros completos mantienen sus cursores; un outbox pendiente no impide
   // recuperar ventas, y las colisiones de maestros ya se difieren por fila.
-  await f32PersistirFinalizacion({mutarPull:p=>{
+  vig(await f32PersistirFinalizacion({mutarPull:p=>{
     p.cursores={...(p.cursores||{})};
     faltantes.forEach(tabla=>{delete p.cursores[tabla];});
     p.recuperacionPendiente=true;
-  }});
+  }}));
   return true;
 }
 async function f32PullV4(opts={}){
+  const vig=f3Guardia();
   if(typeof stockAjustePendienteUX!=='undefined'&&stockAjustePendienteUX)return {ok:false,skip:true,reason:'stock-adjustment'};
   if(!sb||!sesion||!enLinea||!f3Activo()||!f3Estado.comercioId)return {ok:false,skip:true};
   // Volver a revisar si el catálogo cambia entre vacío y cargado durante esta
@@ -14896,28 +15054,28 @@ async function f32PullV4(opts={}){
   f32RecuperacionReplay=reanudandoRecuperacion;
   let revisionLocalCompletada=true;
   try{
-    const projection=await f5RefrescarProyeccion();
+    const projection=vig(await f5RefrescarProyeccion());
     // Catch-up completo con barreras: primero vacía maestros, después vacía cada stream
     // operacional respetando su orden. Evita referencias sintéticas por límites de página.
-    let maestros=await f32bDrenarMaestrosAntesOperaciones(opts);
-    let operaciones=await f32bDrenarOperacionesCompleto(opts);
+    let maestros=vig(await f32bDrenarMaestrosAntesOperaciones(opts));
+    let operaciones=vig(await f32bDrenarOperacionesCompleto(opts));
     if(f32RevisionLocalInicialScope!==scope&&!reanudandoRecuperacion){
       let recuperar=false;
-      try{recuperar=await f32RecuperarCursoresSiFaltanDatos();}
-      catch(error){revisionLocalCompletada=false;console.warn('F3.2 revisión de datos locales:',error);}
+      try{recuperar=vig(await f32RecuperarCursoresSiFaltanDatos());}
+      catch(error){vig();revisionLocalCompletada=false;console.warn('F3.2 revisión de datos locales:',error);}
       if(recuperar){
         f32RecuperacionReplay=true;
-        maestros=await f32bDrenarMaestrosAntesOperaciones(opts);
-        operaciones=await f32bDrenarOperacionesCompleto(opts);
+        maestros=vig(await f32bDrenarMaestrosAntesOperaciones(opts));
+        operaciones=vig(await f32bDrenarOperacionesCompleto(opts));
       }
     }
     const pull=f32bEstado();pull.lastPullAt=new Date().toISOString();pull.lastError=null;
     pull.recuperacionPendiente=false;
-    await f32PersistirFinalizacion();
+    vig(await f32PersistirFinalizacion());
     if(revisionLocalCompletada)f32RevisionLocalInicialScope=scope;
     if(typeof render==='function'&&((operaciones.aplicados||0)||(operaciones.borrados||0)))render();
     return {ok:true,maestros,operaciones,manifestId:projection.manifest.id,coverage:projection.coverage};
-  }finally{f32RecuperacionReplay=false;}
+  }finally{if(vig.mismaSesion())f32RecuperacionReplay=false;}
 }
 
 // ---------------- Compatibilidad multica caja con el legacy F3.1 ----------------
@@ -15030,6 +15188,7 @@ function f32DrenarEnviosPendientes(scope){
   }
 }
 async function f32SincronizarAhora(opts={}){
+  const vig=f3Guardia();
   if(typeof stockAjustePendienteUX!=='undefined'&&stockAjustePendienteUX)return {ok:false,skip:true,reason:'stock-adjustment'};
   if(typeof fiadoCorreccionActiva!=='undefined'&&fiadoCorreccionActiva||typeof fiadoHayCorreccionPendiente==='function'&&fiadoHayCorreccionPendiente())return {ok:false,skip:true,reason:'fiado-correction'};
   if(f61SesionCerrada||!f3Activo()||!enLinea||document.hidden)return {ok:false,skip:true,reason:'inactive'};
@@ -15045,7 +15204,7 @@ async function f32SincronizarAhora(opts={}){
   try{
     // Si ya esperó un push o venció una pausa global, probar la lectura antes
     // de más escrituras: una ruta rota no debe impedir un pull sano.
-    if(!esperabaPush)await f3ProcesarOutbox();
+    if(!esperabaPush)vig(await f3ProcesarOutbox());
     if(scope!==f3SyncScope()||f61SesionCerrada||!enLinea||!f3Activo()||document.hidden)return {ok:false,skip:true,reason:'inactive'};
     if(typeof f3Procesando!=='undefined'&&f3Procesando){f32PendienteScope=scope;return {ok:false,skip:true,reason:'push-running'};}
     if(f3SyncPausa())return {ok:false,skip:true,reason:'backend-backoff'};
@@ -15056,16 +15215,20 @@ async function f32SincronizarAhora(opts={}){
     // Solo vence la exclusión del envío: no fingimos terminar/cancelar un pull,
     // no iniciamos otro pull y no cortamos escrituras que podrían haber llegado.
     limiteEnvios=setTimeout(()=>{
+      if(!vig.mismaSesion())return;
       f32Descargando=false;f32EsperaLecturaAgotada=true;
       f32DrenarEnviosPendientes(scope);
     },F32_PUSH_WAIT_MS);
-    const result=await f32PullV4(opts);
+    const result=vig(await f32PullV4(opts));
     if(scope===f3SyncScope()&&result&&result.ok===true)f3SyncOk({peticion:true});
     return result;
-  }catch(e){if(scope===f3SyncScope())f3SyncFallo(e,{origen:'pull'});throw e;}
+  }catch(e){
+    if(f3EsCambioContexto(e))return {ok:false,skip:true,reason:'context-changed'};
+    if(scope===f3SyncScope())f3SyncFallo(e,{origen:'pull'});throw e;
+  }
   finally{
     if(limiteEnvios)clearTimeout(limiteEnvios);
-    f32Descargando=false;f32Procesando=false;
+    if(vig.mismaSesion()){f32Descargando=false;f32Procesando=false;}
     if(generacion===f32Generacion&&scope===f3SyncScope()){
       f32Planificar(f32HayPullPendiente()?1000:F32_POLL_MS);
       f32DrenarEnviosPendientes(scope);
@@ -15355,27 +15518,29 @@ async function f33ActualizarReloj(){
 async function f33RefrescarLicencia({silent=false,reactivar=true}={}){
   if(f33ProcesandoLicencia) return f33EstadoLicencia();
   if(!sb||!sesion||!enLinea||f61SesionCerrada) return f33EstadoLicencia();
-  f33ProcesandoLicencia=true;
+  const vig=f3Guardia(false);f33ProcesandoLicencia=true;
   try{
-    if(!f3Estado.comercioId&&typeof f3DescubrirContextoV4==='function') await f3DescubrirContextoV4();
+    if(!f3Estado.comercioId&&typeof f3DescubrirContextoV4==='function') vig(await f3DescubrirContextoV4());
     if(!f3Estado.comercioId) throw new Error('F33_COMERCIO_NO_RESUELTO');
     const nowMs=Date.now();
-    const {data,error}=await sb.rpc('obtener_licencia_v4',{p_comercio_id:f3Estado.comercioId,p_device_id:f3Estado.deviceUuid||null});
+    const {data,error}=vig(await sb.rpc('obtener_licencia_v4',{p_comercio_id:f3Estado.comercioId,p_device_id:f3Estado.deviceUuid||null}));
     if(error) throw error;
     const st=f33State();st.license=f33NormalizarLicencia(data,nowMs);st.lastLicenseRefreshAt=new Date(nowMs).toISOString();
-    await f33PersistirEstado();
+    vig(await f33PersistirEstado());
     const ev=f33EstadoLicencia(nowMs);
-    if(reactivar&&ev.puedeOperar) await f33ReactivarPausadasLicencia({procesar:true});
+    if(reactivar&&ev.puedeOperar) vig(await f33ReactivarPausadasLicencia({procesar:true}));
     if(typeof f33UIActualizar==='function')f33UIActualizar();
     return ev;
   }catch(e){
+    if(!vig.vigente())return f33EstadoLicencia();
     const st=f33State();st.license.lastError=String(e&&e.message||e);st.license.lastObservedWallMs=Math.max(f33Num(st.license.lastObservedWallMs),Date.now());
     await f33PersistirEstado().catch(()=>{});
+    if(!vig.vigente())return f33EstadoLicencia();
     const ev=f33EstadoLicencia();
     if(!silent&&typeof aviso==='function') aviso(ev.puedeOperar?'Sin conexión al servidor: seguís dentro de la gracia offline.':'No se pudo validar la licencia y la gracia offline no permite nuevas operaciones.','bad');
     if(typeof f33UIActualizar==='function')f33UIActualizar();
     return ev;
-  }finally{f33ProcesandoLicencia=false;}
+  }finally{if(vig.mismaSesion())f33ProcesandoLicencia=false;}
 }
 async function f33LeerOutboxRuntime(){
   if(typeof f3LeerOutbox==='function') return await f3LeerOutbox();
@@ -15387,23 +15552,25 @@ async function f33GuardarOperacion(op){
   await f3ActualizarOutbox(op);return op;
 }
 async function f33ReactivarPausadasLicencia({procesar=false}={}){
+  const vig=f3Guardia();
   const ev=f33EstadoLicencia();if(!ev.puedeOperar)return {reactivadas:0,skip:true};
-  const rows=await f33LeerOutboxRuntime();let n=0;
+  const rows=vig(await f33LeerOutboxRuntime());let n=0;
   for(const op of rows){
     if(op.estado!=='pausado_licencia_v4'||String(op.comercioId||'')!==String(f3Estado.comercioId||''))continue;
-    const nuevo=f33PrepararReintento(op,ev);await f33GuardarOperacion(nuevo);n++;
+    const nuevo=f33PrepararReintento(op,ev);vig(await f33GuardarOperacion(nuevo));n++;
   }
-  if(procesar&&n&&typeof f3ProcesarOutbox==='function') await f3ProcesarOutbox();
+  if(procesar&&n&&typeof f3ProcesarOutbox==='function') vig(await f3ProcesarOutbox());
   return {reactivadas:n};
 }
 async function f33ReactivarCierresListos(streamKey=null){
-  const rows=await f33LeerOutboxRuntime();let n=0;
+  const vig=f3Guardia();
+  const rows=vig(await f33LeerOutboxRuntime());let n=0;
   for(const op of rows){
     if(op.operationType!=='cerrar_sesion_caja_v4'||op.estado!=='esperando_excepcion_v4')continue;
     if(streamKey&&String(op.streamKey)!==String(streamKey))continue;
     if(f33PuedeReactivarCierreNormal(op,rows)){
       const c=f33Clone(op);c.estado='pendiente_v4';c.intentos=0;c.ultimoError=null;c.nextAttemptAt=null;
-      c.f33={...(c.f33||{}),reactivadoAt:new Date().toISOString()};await f33GuardarOperacion(c);n++;
+      c.f33={...(c.f33||{}),reactivadoAt:new Date().toISOString()};vig(await f33GuardarOperacion(c));n++;
     }
   }
   return {reactivados:n};
@@ -15411,15 +15578,16 @@ async function f33ReactivarCierresListos(streamKey=null){
 // REV58: reencola las operaciones reintentables del comercio actual en orden causal.
 // Los cierres con descartes previos conservan la resolución por excepción.
 async function f33ReintentarTodo({procesar=true}={}){
+  const vig=f3Guardia();
   const comercio=String(f3Estado&&f3Estado.comercioId||'');
   if(!comercio)throw new Error('F33_COMERCIO_NO_RESUELTO');
-  const ev=f33EstadoLicencia(),rows=(await f33LeerOutboxRuntime()).filter(op=>String(op.comercioId||'')===comercio);
+  const ev=f33EstadoLicencia(),rows=(vig(await f33LeerOutboxRuntime())).filter(op=>String(op.comercioId||'')===comercio);
   const elegibles=rows.filter(op=>f33PuedeReintentar(op,ev).ok&&!f33CierreRequiereExcepcion(op,rows))
     .sort((a,b)=>f33Num(a.localSeq)-f33Num(b.localSeq)||f33Num(a.opOrder)-f33Num(b.opOrder));
-  for(const op of elegibles)await f33GuardarOperacion(f33PrepararReintento(op,ev));
-  if(procesar&&typeof f3ProcesarOutbox==='function')await f3ProcesarOutbox({allowHidden:true});
-  const quedan=f33ContarOutbox((await f33LeerOutboxRuntime()).filter(op=>String(op.comercioId||'')===comercio));
-  if(typeof f33UIActualizar==='function')await f33UIActualizar();
+  for(const op of elegibles)vig(await f33GuardarOperacion(f33PrepararReintento(op,ev)));
+  if(procesar&&typeof f3ProcesarOutbox==='function')vig(await f3ProcesarOutbox({allowHidden:true}));
+  const quedan=f33ContarOutbox((vig(await f33LeerOutboxRuntime())).filter(op=>String(op.comercioId||'')===comercio));
+  if(typeof f33UIActualizar==='function')vig(await f33UIActualizar());
   return {reintentadas:elegibles.length,pendientes:quedan.pendientes,problemas:quedan.problemas+quedan.licencia};
 }
 function f33MensajeReintentoTodo(r){
@@ -15435,26 +15603,29 @@ function f33CierreRequiereExcepcion(op,rows){
     (rows||[]).some(prev=>prev.estado===F33_DISCARDED_STATE&&f33MismaCorrienteAnterior(prev,op));
 }
 async function f33ReintentarOperacion(operationId){
-  const rows=await f33LeerOutboxRuntime(),op=rows.find(x=>x.operationId===operationId);if(!op)throw new Error('F33_OP_FALTANTE');
+  const vig=f3Guardia();
+  const rows=vig(await f33LeerOutboxRuntime()),op=rows.find(x=>x.operationId===operationId);if(!op)throw new Error('F33_OP_FALTANTE');
   if(f33CierreRequiereExcepcion(op,rows))throw new Error('F33_CIERRE_REQUIERE_EXCEPCION');
-  const nuevo=f33PrepararReintento(op,f33EstadoLicencia());await f33GuardarOperacion(nuevo);
+  const nuevo=f33PrepararReintento(op,f33EstadoLicencia());vig(await f33GuardarOperacion(nuevo));
   // No reactivar cierres aquí: pendiente_v4 sólo significa "reencolada", no resuelta.
   // La reactivación queda exclusivamente atada al ACK confirmado en el hook de
   // procesamiento, y además f33PuedeReactivarCierreNormal exige todo el prefijo confirmado.
-  if(typeof f3ProcesarOutbox==='function') await f3ProcesarOutbox();
-  if(typeof f33UIActualizar==='function')await f33UIActualizar();return nuevo;
+  if(typeof f3ProcesarOutbox==='function') vig(await f3ProcesarOutbox());
+  if(typeof f33UIActualizar==='function')vig(await f33UIActualizar());return nuevo;
 }
 async function f33DescartarOperacion(operationId,motivo){
-  const rows=await f33LeerOutboxRuntime(),op=rows.find(x=>x.operationId===operationId);if(!op)throw new Error('F33_OP_FALTANTE');
+  const vig=f3Guardia();
+  const rows=vig(await f33LeerOutboxRuntime()),op=rows.find(x=>x.operationId===operationId);if(!op)throw new Error('F33_OP_FALTANTE');
   const userId=sesion&&sesion.user&&sesion.user.id||'';
-  const nuevo=f33PrepararDescartada(op,{rol:f5RolActual(),motivo,resueltoPor:userId});await f33GuardarOperacion(nuevo);
-  if(typeof f33UIActualizar==='function')await f33UIActualizar();return nuevo;
+  const nuevo=f33PrepararDescartada(op,{rol:f5RolActual(),motivo,resueltoPor:userId});vig(await f33GuardarOperacion(nuevo));
+  if(typeof f33UIActualizar==='function')vig(await f33UIActualizar());return nuevo;
 }
 async function f33CerrarConExcepcion(operationId,motivoGeneral=''){
-  const rows=await f33LeerOutboxRuntime(),op=rows.find(x=>x.operationId===operationId);if(!op)throw new Error('F33_OP_FALTANTE');
-  const nuevo=f33ConstruirCierreExcepcion(op,rows,{rol:f5RolActual(),motivoGeneral});await f33GuardarOperacion(nuevo);
-  if(typeof f3ProcesarOutbox==='function') await f3ProcesarOutbox();
-  if(typeof f33UIActualizar==='function')await f33UIActualizar();return nuevo;
+  const vig=f3Guardia();
+  const rows=vig(await f33LeerOutboxRuntime()),op=rows.find(x=>x.operationId===operationId);if(!op)throw new Error('F33_OP_FALTANTE');
+  const nuevo=f33ConstruirCierreExcepcion(op,rows,{rol:f5RolActual(),motivoGeneral});vig(await f33GuardarOperacion(nuevo));
+  if(typeof f3ProcesarOutbox==='function') vig(await f3ProcesarOutbox());
+  if(typeof f33UIActualizar==='function')vig(await f33UIActualizar());return nuevo;
 }
 
 function f33InstalarRpcCierreExcepcion(){
@@ -15552,7 +15723,7 @@ function f33InstalarLoginV4(){
     try{
       const {data,error}=await sb.auth.signInWithPassword({email,password:pass});
       if(error)return {ok:false,msg:error.message==='Invalid login credentials'?'Mail o contraseña incorrectos.':error.message};
-      sesion=data.session;f61LimpiarAvisoSesion();
+      await f3AbrirSesion(data.session);
       if(typeof f3LeerEstadoLocal==='function')await f3LeerEstadoLocal();
       if(typeof f3DescubrirContextoV4==='function')await f3DescubrirContextoV4();
       if(!f3Estado.comercioId){await f61CerrarAuthLocal();sesion=null;return {ok:false,msg:'Tu usuario no tiene un comercio v4 habilitado.',tipo:'warn'};}
@@ -15942,7 +16113,7 @@ async function f34ActualSpecial(spec){
 async function f34FetchActual(spec){if(spec.kind==='master_upsert'||spec.kind==='master_delete')return f34ActualMaster(spec);if(spec.kind==='config')return f34ActualConfig();if(spec.kind==='venta')return f34ActualVenta(spec);if(['pago','ajuste','egreso','movimiento'].includes(spec.kind))return f34ActualSimple(spec);if(spec.kind==='cierre')return f34ActualCierre(spec);if(['anulacion','reversion_egreso'].includes(spec.kind))return f34ActualSpecial(spec);return null;}
 async function f34Hash(text){text=String(text);if(globalThis.crypto&&crypto.subtle&&typeof TextEncoder!=='undefined'){const b=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text));return [...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('');}let h=2166136261;for(let i=0;i<text.length;i++){h^=text.charCodeAt(i);h=Math.imul(h,16777619);}return `fnv1a32:${(h>>>0).toString(16).padStart(8,'0')}`;}
 async function f34ReportTelemetry(op,f34){if(!(sb&&f3Estado&&f3Estado.comercioId))return false;const payload={operation_id:op.operationId,operation_type:op.operationType,local_seq:f34Num(op.localSeq),device_id:op.deviceId||f3Estado.deviceUuid||null,entity_id:f34.entityId||op.entityId||(op.payload&&op.payload.id)||null,estado:f34.estado,expected_hash:f34.expectedHash||null,actual_hash:f34.actualHash||null,diferencias:(f34.diferencias||[]).map(d=>d.path).slice(0,40),verified_at_device:f34.verifiedAt||new Date().toISOString(),f34_version:F34_VERSION};const r=await sb.rpc('registrar_verificacion_shadow_v4',{p_comercio_id:f3Estado.comercioId,p_payload:payload});if(r&&r.error)throw new Error(`F34_TELEMETRIA:${r.error.message||r.error.code||r.error}`);return true;}
-async function f34Marcar(op,data,{telemetry=true}={}){const n=f34Clone(op);n.f34={...(n.f34||{}),...data,version:F34_VERSION};await f34SaveOp(n);const st=f34State();st.stats.comparadas=f34Num(st.stats.comparadas)+1;if(data.estado===F34_OK)st.stats.coinciden=f34Num(st.stats.coinciden)+1;else if(data.estado===F34_BAD)st.stats.divergencias=f34Num(st.stats.divergencias)+1;else if(data.estado===F34_NC)st.stats.noComparables=f34Num(st.stats.noComparables)+1;else st.stats.errores=f34Num(st.stats.errores)+1;await f34PersistState();if(telemetry)try{await f34ReportTelemetry(n,n.f34);n.f34.telemetryAt=new Date().toISOString();n.f34.telemetryError=null;await f34SaveOp(n);}catch(e){n.f34.telemetryError=String(e&&e.message||e);await f34SaveOp(n);}return n;}
+async function f34Marcar(op,data,{telemetry=true}={}){const vig=f3Guardia();const n=f34Clone(op);n.f34={...(n.f34||{}),...data,version:F34_VERSION};vig(await f34SaveOp(n));const st=f34State();st.stats.comparadas=f34Num(st.stats.comparadas)+1;if(data.estado===F34_OK)st.stats.coinciden=f34Num(st.stats.coinciden)+1;else if(data.estado===F34_BAD)st.stats.divergencias=f34Num(st.stats.divergencias)+1;else if(data.estado===F34_NC)st.stats.noComparables=f34Num(st.stats.noComparables)+1;else st.stats.errores=f34Num(st.stats.errores)+1;vig(await f34PersistState());if(telemetry)try{vig(await f34ReportTelemetry(n,n.f34));n.f34.telemetryAt=new Date().toISOString();n.f34.telemetryError=null;vig(await f34SaveOp(n));}catch(e){vig();n.f34.telemetryError=String(e&&e.message||e);vig(await f34SaveOp(n));}return n;}
 function f34MutableKey(op){
   if(!op)return null;const t=String(op.operationType||''),p=op.payload||{};
   if(t==='maestro_config_upsert_v4')return 'config:comercio';
@@ -15952,24 +16123,26 @@ function f34MutableKey(op){
 function f34PosPosterior(a,b){const sa=f34Num(a&&a.localSeq),sb=f34Num(b&&b.localSeq);if(sa!==sb)return sa>sb;return f34Num(a&&a.opOrder)>f34Num(b&&b.opOrder);}
 function f34HayMutablePosterior(op,rows){const k=f34MutableKey(op);return !!k&&(rows||[]).some(x=>x&&x.operationId!==op.operationId&&f34MutableKey(x)===k&&f34PosPosterior(x,op));}
 async function f34CompararOperacion(op,{rows=null,force=false}={}){
+  const vig=f3Guardia();
   if(!op||!F34_V4_TYPES.has(op.operationType))return {skip:true,reason:'tipo'};if(op.estado!=='confirmado_v4')return {skip:true,reason:'no_confirmada'};if(op.f34&&op.f34.estado&&!force)return {skip:true,reason:'ya_comparada',f34:op.f34};
-  rows=rows||await f34RowsOutbox();
+  rows=rows||vig(await f34RowsOutbox());
   if(force&&op.f34&&op.f34.estado===F34_ERROR&&f34MutableKey(op)&&f34HayMutablePosterior(op,rows)){
-    return await f34Marcar(op,{estado:F34_NC,razon:'F34_MUTABLE_SNAPSHOT_PERDIDO',error:op.f34.error||null,verifiedAt:new Date().toISOString(),diferencias:[],mutableKey:f34MutableKey(op)});
+    return vig(await f34Marcar(op,{estado:F34_NC,razon:'F34_MUTABLE_SNAPSHOT_PERDIDO',error:op.f34.error||null,verifiedAt:new Date().toISOString(),diferencias:[],mutableKey:f34MutableKey(op)}));
   }
   const v3=rows.find(x=>x&&x.operationType==='v3_change_set'&&f34Num(x.localSeq)===f34Num(op.localSeq));
-  if(!v3)return await f34Marcar(op,{estado:F34_ERROR,razon:'F34_V3_CHANGE_SET_NO_ENCONTRADO',verifiedAt:new Date().toISOString(),diferencias:[]});
-  const spec=f34ExpectedFromV3(op,v3);if(!spec.ok)return await f34Marcar(op,{estado:spec.estado||F34_ERROR,razon:spec.razon,verifiedAt:new Date().toISOString(),v3Estado:v3.estado,diferencias:[]});
-  try{const actual=await f34FetchActual(spec);if(actual==null)return await f34Marcar(op,{estado:F34_ERROR,razon:'F34_CANONICO_NO_ENCONTRADO',verifiedAt:new Date().toISOString(),v3Estado:v3.estado,diferencias:[]});const cmp=f34Result(spec.expected,actual),es= f34StableString(spec.expected),as=f34StableString(actual);const expectedHash=await f34Hash(es),actualHash=await f34Hash(as);return await f34Marcar(op,{estado:cmp.estado,razon:cmp.estado===F34_OK?null:'F34_DIVERGENCIA_SEMANTICA',verifiedAt:new Date().toISOString(),v3Estado:v3.estado,expectedHash,actualHash,diferencias:cmp.diferencias.slice(0,40),kind:spec.kind,entityId:spec.id||null});}
-  catch(e){return await f34Marcar(op,{estado:F34_ERROR,razon:'F34_COMPARADOR_ERROR',error:String(e&&e.message||e),verifiedAt:new Date().toISOString(),v3Estado:v3.estado,diferencias:[]});}
+  if(!v3)return vig(await f34Marcar(op,{estado:F34_ERROR,razon:'F34_V3_CHANGE_SET_NO_ENCONTRADO',verifiedAt:new Date().toISOString(),diferencias:[]}));
+  const spec=f34ExpectedFromV3(op,v3);if(!spec.ok)return vig(await f34Marcar(op,{estado:spec.estado||F34_ERROR,razon:spec.razon,verifiedAt:new Date().toISOString(),v3Estado:v3.estado,diferencias:[]}));
+  try{const actual=vig(await f34FetchActual(spec));if(actual==null)return vig(await f34Marcar(op,{estado:F34_ERROR,razon:'F34_CANONICO_NO_ENCONTRADO',verifiedAt:new Date().toISOString(),v3Estado:v3.estado,diferencias:[]}));const cmp=f34Result(spec.expected,actual),es= f34StableString(spec.expected),as=f34StableString(actual);const expectedHash=vig(await f34Hash(es)),actualHash=vig(await f34Hash(as));return vig(await f34Marcar(op,{estado:cmp.estado,razon:cmp.estado===F34_OK?null:'F34_DIVERGENCIA_SEMANTICA',verifiedAt:new Date().toISOString(),v3Estado:v3.estado,expectedHash,actualHash,diferencias:cmp.diferencias.slice(0,40),kind:spec.kind,entityId:spec.id||null}));}
+  catch(e){vig();return vig(await f34Marcar(op,{estado:F34_ERROR,razon:'F34_COMPARADOR_ERROR',error:String(e&&e.message||e),verifiedAt:new Date().toISOString(),v3Estado:v3.estado,diferencias:[]}));}
 }
-async function f34Escanear({forceErrors=false,limit=50}={}){if(f34Escaneando)return {skip:true};f34Escaneando=true;try{const rows=await f34RowsOutbox(),base=f34Num(f34State().baselineLocalSeq,0);let n=0;for(const op of rows.filter(x=>x&&F34_V4_TYPES.has(x.operationType)&&x.estado==='confirmado_v4'&&f34Num(x.localSeq)>base)){if(n>=limit)break;if(op.f34&&op.f34.estado&&!(forceErrors&&op.f34.estado===F34_ERROR))continue;await f34CompararOperacion(op,{rows,force:forceErrors});n++;}const st=f34State();st.lastScanAt=new Date().toISOString();st.lastError=null;await f34PersistState();if(typeof f34UIActualizar==='function')f34UIActualizar();return {procesadas:n};}catch(e){f34State().lastError=String(e&&e.message||e);await f34PersistState().catch(()=>{});throw e;}finally{f34Escaneando=false;}}
+async function f34Escanear({forceErrors=false,limit=50}={}){const vig=f3Guardia();if(f34Escaneando)return {skip:true};f34Escaneando=true;try{const rows=vig(await f34RowsOutbox()),base=f34Num(f34State().baselineLocalSeq,0);let n=0;for(const op of rows.filter(x=>x&&F34_V4_TYPES.has(x.operationType)&&x.estado==='confirmado_v4'&&f34Num(x.localSeq)>base)){if(n>=limit)break;if(op.f34&&op.f34.estado&&!(forceErrors&&op.f34.estado===F34_ERROR))continue;vig(await f34CompararOperacion(op,{rows,force:forceErrors}));n++;}const st=f34State();st.lastScanAt=new Date().toISOString();st.lastError=null;vig(await f34PersistState());if(typeof f34UIActualizar==='function')f34UIActualizar();return {procesadas:n};}catch(e){vig();f34State().lastError=String(e&&e.message||e);vig(await f34PersistState().catch(()=>{}));throw e;}finally{if(vig.mismaSesion())f34Escaneando=false;}}
 function f34PullEstado(){const p=f3Estado&&f3Estado.pull||{},st=f34State(),projection=f5Estado().projection||null;let diferidos=0;for(const b of Object.values(p.diferidos||{})){if(!b)continue;if(typeof b==='object')diferidos+=Object.keys(b).length;else diferidos++;}for(const b of Object.values(p.diferidosOperativos||{})){if(b&&typeof b==='object')diferidos+=Object.keys(b).length;}return {completo:!p.lastError&&!st.lastPullPreflightError&&!!st.lastConvergedPullAt&&!!(projection&&projection.coverage&&projection.coverage.status==='PASS'),diferidos,lastConvergedPullAt:st.lastConvergedPullAt||null,error:p.lastError||st.lastPullPreflightError||null,projectionCoverage:projection&&projection.coverage||null};}
 async function f34RefrescarPullParaPreflight(){
+  const vig=f3Guardia();
   const st=f34State(),lic=(typeof f33EstadoLicencia==='function'?f33EstadoLicencia():{puedeOperar:false,online:false});
   if(!(lic&&lic.puedeOperar&&lic.online))throw new Error('F34_PULL_PREFLIGHT_REQUIERE_LEASE_ONLINE');
   if(typeof window==='undefined'||!window.MiComercioF32||typeof window.MiComercioF32.pull!=='function')throw new Error('F34_PULL_PREFLIGHT_NO_DISPONIBLE');
-  try{const r=await window.MiComercioF32.pull();if(!r||r.ok!==true||!(r.maestros&&r.maestros.completo)||!(r.operaciones&&r.operaciones.completo))throw new Error('F34_PULL_PREFLIGHT_INCOMPLETO');st.lastConvergedPullAt=new Date().toISOString();st.lastPullPreflightError=null;await f34PersistState();return r;}catch(e){st.lastPullPreflightError=String(e&&e.message||e);await f34PersistState().catch(()=>{});throw e;}
+  try{const r=vig(await window.MiComercioF32.pull());if(!r||r.ok!==true||!(r.maestros&&r.maestros.completo)||!(r.operaciones&&r.operaciones.completo))throw new Error('F34_PULL_PREFLIGHT_INCOMPLETO');st.lastConvergedPullAt=new Date().toISOString();st.lastPullPreflightError=null;vig(await f34PersistState());return r;}catch(e){vig();st.lastPullPreflightError=String(e&&e.message||e);vig(await f34PersistState().catch(()=>{}));throw e;}
 }
 async function f34Preflight({minCoinciden=20,localMinCoinciden=minCoinciden,desde=null,refrescarPull=true,consultarServidor=true}={}){const st=f34State(),lic=(typeof f33EstadoLicencia==='function'?f33EstadoLicencia():{puedeOperar:false,online:false});if(refrescarPull){try{await f34RefrescarPullParaPreflight();}catch(_e){}}const rows=await f34RowsOutbox(),pull=f34PullEstado();const local=f34PreflightLocal(rows,{pullCompleto:pull.completo,diferidos:pull.diferidos,licenciaOnline:!!(lic.puedeOperar&&lic.online),minCoinciden:localMinCoinciden,minLocalSeq:f34Num(st.baselineLocalSeq,0)});const deps=f34InstalarDependenciasSeguro({programar:true});local.dependencias=deps;if(!deps.adapterReady)local.motivos.push({code:'F34_CLOUD_ADAPTER_INCOMPLETO',missing:deps.adapterMissing||[],errors:deps.adapterErrors||[]});if(!deps.processHookReady)local.motivos.push({code:'F34_HOOK_PROCESAMIENTO_NO_INSTALADO'});if(!deps.legacyWriteHookReady)local.motivos.push({code:'F34_HOOK_LEGACY_WRITE_NO_INSTALADO'});local.listo=local.motivos.length===0;let server=null;if(consultarServidor&&sb&&f3Estado.comercioId){try{const r=await sb.rpc('preflight_cutover_f34',{p_comercio_id:f3Estado.comercioId,p_desde:desde,p_min_coincidencias:minCoinciden});if(r&&r.error)throw r.error;server=r.data;}catch(e){server={listo:false,error:String(e&&e.message||e)};}}const listo=local.listo&&!!(server&&server.listo===true);const result={listo,local,server,pull,startedAt:st.startedAt,baselineLocalSeq:st.baselineLocalSeq};if(refrescarPull&&consultarServidor){st.lastPreflightAt=new Date().toISOString();st.lastPreflight={listo,motivos:(local.motivos||[]).map(x=>x.code),serverListo:!!(server&&server.listo)};await f34PersistState().catch(()=>{});}return result;}
 function f34InstalarHooks(){
@@ -16095,7 +16268,7 @@ async function f41GuardarSnapshotCongelado(record){if(typeof abrirIdb!=='functio
 async function f41BorrarSnapshotCongelado(){const d=await abrirIdb(),tx=d.transaction(F1_META_STORE,'readwrite');tx.objectStore(F1_META_STORE).delete(f41SnapshotKey());if(typeof idbTx==='function')await idbTx(tx);return true;}
 function f41EgresosResueltos(){const out=[];const r=f3Estado&&f3Estado.pull&&f3Estado.pull.reversionesEgreso;if(r&&typeof r==='object')for(const v of Object.values(r)){if(v&&v.localId)out.push(String(v.localId));}return out;}
 async function f41Preconditions({minCoinciden=20}={}){if(typeof window==='undefined'||!window.MiComercioF34||window.MiComercioF34.version!=='3.4.0-rc1.1')throw new Error('F41_REQUIERE_F34_RC1_1');if(!(sb&&sesion&&f3Estado&&f3Estado.comercioId))throw new Error('F41_SESION_V4_REQUERIDA');if(typeof esperarPersistenciaLocal==='function')await esperarPersistenciaLocal();const pre=await window.MiComercioF34.preflight({minCoinciden,refrescarPull:true,consultarServidor:true});if(!pre||pre.listo!==true){const e=new Error('F41_PREFLIGHT_F34_NO_LISTO');e.preflight=pre;throw e;}return pre;}
-async function f41CapturarNubeEstable({maxIntentos=3}={}){if(typeof obtenerNube!=='function'||typeof obtenerRevisionNube!=='function')throw new Error('F41_ADAPTADOR_LEGACY_NO_DISPONIBLE');for(let i=0;i<maxIntentos;i++){const row=await obtenerNube();if(!row||!row.db)throw new Error('F41_BLOB_LEGACY_NO_EXISTE');const rev=Number(row.revision)||0,rev2=await obtenerRevisionNube();if(Number(rev2)===rev)return {db:typeof migrarFormaDb==='function'?migrarFormaDb(f41Clone(row.db)):f41Clone(row.db),revision:rev,actualizadoEn:row.actualizado_en||null};}throw new Error('F41_BLOB_CAMBIO_DURANTE_CAPTURA');}
+async function f41CapturarNubeEstable({maxIntentos=3}={}){const vig=f3Guardia();if(typeof obtenerNube!=='function'||typeof obtenerRevisionNube!=='function')throw new Error('F41_ADAPTADOR_LEGACY_NO_DISPONIBLE');for(let i=0;i<maxIntentos;i++){const row=vig(await obtenerNube());if(!row||!row.db)throw new Error('F41_BLOB_LEGACY_NO_EXISTE');const rev=Number(row.revision)||0,rev2=vig(await obtenerRevisionNube());if(Number(rev2)===rev)return {db:typeof migrarFormaDb==='function'?migrarFormaDb(f41Clone(row.db)):f41Clone(row.db),revision:rev,actualizadoEn:row.actualizado_en||null};}throw new Error('F41_BLOB_CAMBIO_DURANTE_CAPTURA');}
 function f41PayloadRegistro(manifest,pre,minCoinciden){return {snapshot_hash:manifest.snapshotHash,snapshot_schema:manifest.snapshotSchema,snapshot_revision_legacy:manifest.revisionLegacy,snapshot_local_seq:manifest.localSeq,snapshot_device_id:manifest.deviceId,snapshot_created_at_device:manifest.createdAt,snapshot_counts:manifest.counts,snapshot_integrity:manifest.integrity,snapshot_bytes:manifest.snapshotBytes,f34_desde:(manifest.preflightStartedAt||(pre&&pre.startedAt)||null),f34_min_coincidencias:manifest.minCoinciden||minCoinciden,f41_version:F41_VERSION};}
 async function f41PrepararSnapshot({minCoinciden=20}={}){
   if(f41Preparing)throw new Error('F41_PREPARACION_EN_CURSO');f41Preparing=true;
@@ -16213,36 +16386,37 @@ async function f42PerfilLimpioRuntime(){
   if(typeof detectarOrigenAnonConDatos==='function')try{if(await detectarOrigenAnonConDatos())reasons.push({code:'F42_ORIGEN_ANON_CON_DATOS'});}catch(e){reasons.push({code:'F42_NO_PUDO_VERIFICAR_ORIGEN_ANON',error:String(e&&e.message||e)});}
   return {...r,ok:reasons.length===0,reasons};
 }
-async function f42EstadoServidor(){if(!(sb&&sesion&&f3Estado&&f3Estado.comercioId))throw new Error('F42_SESION_V4_REQUERIDA');const r=await sb.rpc('estado_bootstrap_f42',{p_comercio_id:f3Estado.comercioId});if(r&&r.error)throw new Error(`F42_ESTADO_SERVIDOR:${r.error.message||r.error.code||r.error}`);const st=f42NormalizarServerState(r&&r.data);f42State().server=st;await f42Persist().catch(()=>{});return st;}
+async function f42EstadoServidor(){const vig=f3Guardia();if(!(sb&&sesion&&f3Estado&&f3Estado.comercioId))throw new Error('F42_SESION_V4_REQUERIDA');const r=vig(await sb.rpc('estado_bootstrap_f42',{p_comercio_id:f3Estado.comercioId}));if(r&&r.error)throw new Error(`F42_ESTADO_SERVIDOR:${r.error.message||r.error.code||r.error}`);const st=f42NormalizarServerState(r&&r.data);f42State().server=st;vig(await f42Persist().catch(()=>{}));return st;}
 async function f42HabilitarServidor(){if(!(sb&&f3Estado&&f3Estado.comercioId))throw new Error('F42_SESION_V4_REQUERIDA');const r=await sb.rpc('habilitar_bootstrap_candidato_f42',{p_comercio_id:f3Estado.comercioId});if(r&&r.error)throw new Error(`F42_HABILITAR:${r.error.message||r.error.code||r.error}`);return f42EstadoServidor();}
 async function f42PrepararF3ParaPull(){
+  const vig=f3Guardia(false);
   // En el arranque real mostrarApp() ejecuta cargar() antes de f3Inicializar().
   // F4.2 intercepta cargar(), por lo que un perfil realmente nuevo todavía está
   // en modo F3 "off" cuando llega el momento del catch-up F3.2. Preparar acá el
   // contexto de pull evita que MiComercioF32.pull() haga skip por !f3Activo().
   if(typeof f3DescubrirContextoV4==='function'&&(!f3Estado.comercioId||!f3Estado.cajaId)){
-    await f3DescubrirContextoV4();
+    vig(await f3DescubrirContextoV4());
   }
   if(!f3Estado.comercioId||!f3Estado.cajaId)throw new Error('F42_F3_CONTEXTO_INCOMPLETO');
   // El primer acceso de una persona nueva comparte el UUID físico del navegador,
   // pero ese dispositivo todavía no está habilitado para su identidad. Registrarlo
   // antes de consultar autoridad evita el rechazo F5_DEVICE_REVOKED inicial.
   if(typeof f3RegistrarDispositivoRemoto!=='function')throw new Error('F42_F3_DEVICE_REGISTER_NO_DISPONIBLE');
-  await f3RegistrarDispositivoRemoto();
+  vig(await f3RegistrarDispositivoRemoto());
   // Un perfil limpio todavía no tiene la versión de permisos ni un lease en
   // IndexedDB. El pull de proyección necesita ambos: la membresía para elegir el
   // manifiesto y el lease para no abrir la aplicación en falso modo sólo lectura.
   if(typeof f5ChequearAutoridad!=='function')throw new Error('F42_F5_AUTORIDAD_NO_DISPONIBLE');
-  const authority=await f5ChequearAutoridad({silent:true,emitir:true});
+  const authority=vig(await f5ChequearAutoridad({silent:true,emitir:true}));
   if(!(authority&&authority.writable===true)){
     const causas=authority&&Array.isArray(authority.causas)?authority.causas.join(','):'F5_AUTHORITY_UNKNOWN';
     throw new Error(`F42_F5_AUTORIDAD_NO_ESCRIBIBLE:${causas}`);
   }
   if(typeof f5MembresiaActual!=='function'||!f5MembresiaActual())throw new Error('F42_F5_MEMBRESIA_NO_DISPONIBLE');
-  try{if(typeof F3_SHADOW_KEY!=='undefined')localStorage.setItem(F3_SHADOW_KEY,'1');}catch(_e){}
+  try{if(typeof F3_SHADOW_KEY!=='undefined')localStorage.setItem(F3_SHADOW_KEY,'1');}catch(_e){vig();}
   f3Estado.modo='shadow';
   if(typeof f3LimpiarError==='function')f3LimpiarError();
-  if(typeof f3GuardarEstadoLocal==='function')await f3GuardarEstadoLocal();
+  if(typeof f3GuardarEstadoLocal==='function')vig(await f3GuardarEstadoLocal());
   if(typeof f3ProgramarProcesador==='function')f3ProgramarProcesador();
   if(typeof f3Activo==='function'&&!f3Activo())throw new Error('F42_F3_PULL_CONTEXT_INACTIVO');
   return true;
@@ -16281,14 +16455,16 @@ function f42ActivateAdapter(){
   // candidato no hay CAS físico, pero debemos conservar ese efecto local para que el
   // outbox v3 no crezca indefinidamente ni choque contra el fence de datos_kiosco.
   a.legacyWrite=async function(){
-    const seqEnvio=typeof cambioLocalSeq==='undefined'?0:Math.max(0,Math.trunc(f42Num(cambioLocalSeq,0)));
+    const vig=f3Guardia(false),seqEnvio=typeof cambioLocalSeq==='undefined'?0:Math.max(0,Math.trunc(f42Num(cambioLocalSeq,0)));
     st.metrics.virtualWrites++;st.virtualRevision++;
     if(typeof confirmarOutboxHasta==='function'&&seqEnvio)await confirmarOutboxHasta(seqEnvio);
+    if(!vig.vigente())return false;
     if(typeof revisionNube!=='undefined')revisionNube=st.virtualRevision;
     if(typeof ultimaNubeDb!=='undefined')ultimaNubeDb=typeof deepCopy==='function'?deepCopy(db):f42Clone(db);
     if(typeof pendienteSubir!=='undefined')pendienteSubir=(typeof cambioLocalSeq!=='undefined'&&Math.trunc(f42Num(cambioLocalSeq,0))>seqEnvio);
     if(typeof ultimaSync!=='undefined')ultimaSync=new Date().toISOString();
     if(typeof guardarLocal==='function')await guardarLocal();
+    if(!vig.vigente())return false;
     if(typeof pintarFoot==='function')pintarFoot();
     if(typeof pendienteSubir!=='undefined'&&pendienteSubir&&typeof setTimeout==='function'&&typeof subirALaNube==='function')setTimeout(()=>{Promise.resolve(subirALaNube()).catch(()=>{});},60);
     return true;
@@ -16296,7 +16472,7 @@ function f42ActivateAdapter(){
   a.mode='f42-zero-start-candidate';st.candidateActive=true;f42InstallSupabaseFence();return a;
 }
 function f42RestoreAdapter(){const st=f42State(),a=f42Adapter(),o=a._f42Original;if(o){a.legacyRead=o.legacyRead;a.legacyRevisionRead=o.legacyRevisionRead;a.legacyAtomicWrite=o.legacyAtomicWrite;a.legacyWrite=o.legacyWrite;a.mode=o.mode||'shadow';delete a._f42Original;}st.candidateActive=false;st.bootstrapCompleted=false;f42RestoreSupabaseFence();return true;}
-async function f42ReportarPrueba({perfil,pull,startedAt}={}){const st=f42State(),resumen=await f42ResumenLocal(db),payload=f42PayloadPrueba({testId:st.testId||(st.testId=f42Uuid()),deviceId:f3Estado.deviceUuid||null,perfil,pull,metrics:st.metrics,resumen,startedAt,finishedAt:new Date().toISOString()});const r=await sb.rpc('registrar_prueba_bootstrap_f42',{p_comercio_id:f3Estado.comercioId,p_payload:payload});if(r&&r.error)throw new Error(`F42_REGISTRAR_PRUEBA:${r.error.message||r.error.code||r.error}`);st.lastTest={ok:true,payload,server:r&&r.data||null};await f42Persist();return st.lastTest;}
+async function f42ReportarPrueba({perfil,pull,startedAt}={}){const vig=f3Guardia();const st=f42State(),resumen=vig(await f42ResumenLocal(db)),payload=f42PayloadPrueba({testId:st.testId||(st.testId=f42Uuid()),deviceId:f3Estado.deviceUuid||null,perfil,pull,metrics:st.metrics,resumen,startedAt,finishedAt:new Date().toISOString()});const r=vig(await sb.rpc('registrar_prueba_bootstrap_f42',{p_comercio_id:f3Estado.comercioId,p_payload:payload}));if(r&&r.error)throw new Error(`F42_REGISTRAR_PRUEBA:${r.error.message||r.error.code||r.error}`);st.lastTest={ok:true,payload,server:r&&r.data||null};vig(await f42Persist());return st.lastTest;}
 async function f42BootstrapCandidato(baseLoad,thisArg,args){
   // Una segunda invocación concurrente comparte exactamente la primera corrida. Esto
   // protege las métricas/evidencia y evita dos activaciones que reseteen contadores.
@@ -16411,14 +16587,15 @@ async function f5ListarMiembrosTodos(){
   return items;
 }
 async function f5EmitirOReutilizarLease(){
+  const vig=f3Guardia();
   if(!(sb&&sesion&&enLinea&&f3Estado.comercioId&&f3Estado.deviceUuid)) throw new Error('F5_LEASE_REQUIERE_CONTEXTO_ONLINE');
   const actual=f5Estado(),current=actual&&actual.lease&&actual.lease.lease_id||null;
-  const {data,error}=await sb.rpc('f5_obtener_lease',{
+  const {data,error}=vig(await sb.rpc('f5_obtener_lease',{
     p_comercio_id:f3Estado.comercioId,p_device_id:f3Estado.deviceUuid,p_current_lease_id:current
-  });
+  }));
   if(error) throw error;
   const next=f5InstalarLease(actual,data,{nowMs:Date.now()});
-  await f5Persistir(next);
+  vig(await f5Persistir(next));
   return f5Estado();
 }
 function f5ActualizarNavegacion(){
@@ -16433,25 +16610,27 @@ async function f5ChequearAutoridad({silent=false,emitir=true}={}){
   if(f61SesionCerrada)return f5EvaluarAutoridad(f5Estado());
   if(f5AuthorityBusy) return f5EvaluarAutoridad(f5Estado());
   if(!(sb&&sesion&&enLinea&&f3Estado.comercioId&&f3Estado.deviceUuid)) return f5EvaluarAutoridad(f5Estado());
-  f5AuthorityBusy=true;
+  const vig=f3Guardia();f5AuthorityBusy=true;
   try{
-    const {data,error}=await sb.rpc('f5_chequear_autoridad',{
+    const {data,error}=vig(await sb.rpc('f5_chequear_autoridad',{
       p_comercio_id:f3Estado.comercioId,p_device_id:f3Estado.deviceUuid
-    });
+    }));
     if(error) throw error;
     let next=f5AplicarChequeoAutoridad(f5Estado(),data,{nowMs:Date.now()});
-    await f5Persistir(next);
-    if(data&&data.writable===true&&emitir&&f5DebeRenovarLease(next)) next=await f5EmitirOReutilizarLease();
+    vig(await f5Persistir(next));
+    if(data&&data.writable===true&&emitir&&f5DebeRenovarLease(next)) next=vig(await f5EmitirOReutilizarLease());
     f5ActualizarNavegacion();
     return f5EvaluarAutoridad(next);
   }catch(error){
+    if(!vig.vigente())return f5EvaluarAutoridad(f5Estado());
     const next=f5RegistrarFallaChequeo(f5Estado(),error,{nowMs:Date.now()});
     await f5Persistir(next).catch(()=>{});
+    if(!vig.vigente())return f5EvaluarAutoridad(f5Estado());
     f5ActualizarNavegacion();
     const ev=f5EvaluarAutoridad(next);
     if(!silent&&typeof aviso==='function') aviso(ev.writable?'No se pudo revalidar la autoridad; se conserva el lease vigente.':f5MensajeCausas(['F5_LEASE_EXPIRED_OR_REVOKED']),'bad');
     return ev;
-  }finally{f5AuthorityBusy=false;}
+  }finally{if(vig.mismaSesion())f5AuthorityBusy=false;}
 }
 function f5EstadoBloqueo(){
   let frozen=false;
@@ -16479,10 +16658,11 @@ function f5MensajeCausas(causas){
   return `Modo solo lectura: ${detalle||'no hay autorización para escribir'}. Tus datos siguen disponibles.`;
 }
 async function f5Inicializar(){
+  const vig=f3Guardia(false);
   if(!(sb&&sesion)) return {writable:true};
-  if(!f3Estado.comercioId&&enLinea) await f3DescubrirContextoV4();
+  if(!f3Estado.comercioId&&enLinea) vig(await f3DescubrirContextoV4());
   let result=f5EvaluarAutoridad(f5Estado());
-  if(enLinea&&f3Estado.comercioId&&f3Estado.deviceUuid) result=await f5ChequearAutoridad({silent:true,emitir:true});
+  if(enLinea&&f3Estado.comercioId&&f3Estado.deviceUuid) result=vig(await f5ChequearAutoridad({silent:true,emitir:true}));
   if(f5AuthorityTimer) clearInterval(f5AuthorityTimer);
   f5AuthorityTimer=setInterval(()=>{
     if(enLinea) f5ChequearAutoridad({silent:true,emitir:true}).catch(()=>{});
@@ -16704,6 +16884,7 @@ document.addEventListener('keydown',e=>{
         if(!need('isOnline')()) throw new Error('F43_OFFLINE');
         server=await serverState();
       }catch(error){
+        if(error&&error.code==='F3_CONTEXTO_CERRADO') throw error;
         if(need('isOnline')()&&!/Failed to fetch|fetch failed|NetworkError|NETWORK_TIMEOUT|AbortError|ERR_NETWORK|ERR_INTERNET_DISCONNECTED|Service Unavailable|Bad Gateway|Gateway Timeout|\b50[234]\b|timed? out|F43_OFFLINE/i.test(errText(error))) throw error;
         st.lastError=errText(error);
         if(st.phase==='v4_only'){
@@ -16815,15 +16996,15 @@ document.addEventListener('keydown',e=>{
       const c=context();
       return `micomercio:f43:${c.comercioId}:${c.deviceId}`;
     }
-    function loadState(){
+    function loadState(key){
       try{
-        const raw=bindings.localStorage&&bindings.localStorage.getItem(storageKey());
+        const raw=bindings.localStorage&&bindings.localStorage.getItem(key);
         return raw?JSON.parse(raw):null;
       }catch(_){return null;}
     }
-    async function saveState(s){
+    async function saveState(key,s){
       if(!bindings.localStorage) return;
-      bindings.localStorage.setItem(storageKey(),JSON.stringify(s));
+      bindings.localStorage.setItem(key,JSON.stringify(s));
     }
     function requireFn(value,name){
       if(typeof value!=='function') throw new Error(`F43_BROWSER_DEPENDENCY_MISSING:${name}`);
@@ -16831,7 +17012,8 @@ document.addEventListener('keydown',e=>{
     }
     function ensureRuntime(){
       if(runtime) return runtime;
-      context();
+      // El módulo queda atado al comercio y dispositivo con que se creó.
+      const key=storageKey(),guardia=()=>typeof bindings.f3Guardia==='function'?bindings.f3Guardia():(v=>v);
       const deps={
         now:()=>new Date().toISOString(),
         isOnline:()=>!(bindings.navigator&&bindings.navigator.onLine===false),
@@ -16855,12 +17037,12 @@ document.addEventListener('keydown',e=>{
         getLocalSeq:()=>Number(bindings.cambioLocalSeq||0),
         getDeviceId:()=>context().deviceId,
         getCommerceId:()=>context().comercioId,
-        rpc:(name,args)=>requireFn(bindings.sb&&bindings.sb.rpc,'sb.rpc').call(bindings.sb,name,args),
+        rpc:async(name,args)=>{const vig=guardia();return vig(await requireFn(bindings.sb&&bindings.sb.rpc,'sb.rpc').call(bindings.sb,name,args));},
         activateAdapter:()=>requireFn(bindings.f42ActivateAdapter,'f42ActivateAdapter')(),
         restoreAdapter:()=>requireFn(bindings.f42RestoreAdapter,'f42RestoreAdapter')(),
         preparePullContext:()=>requireFn(bindings.f42PrepararF3ParaPull,'f42PrepararF3ParaPull')(),
-        loadPersistedState:loadState,
-        savePersistedState:saveState
+        loadPersistedState:()=>loadState(key),
+        savePersistedState:s=>saveState(key,s)
       };
       runtime=core.createF43Runtime(deps);
       return runtime;
@@ -16925,6 +17107,12 @@ document.addEventListener('keydown',e=>{
         runtime.refreshAuthority({v4OnlyBaseLoad:transitionV4Load,rollbackBaseLoad:transitionRollbackLoad}).catch(()=>{});
       },pollMs);
     }
+    // Al cambiar de sesión, el siguiente comercio crea el suyo y elige su propio modo.
+    publicApi.olvidarContexto=()=>{
+      if(!runtime) return;
+      runtime=null;
+      if(typeof bindings.f42RestoreAdapter==='function') bindings.f42RestoreAdapter();
+    };
     publicApi.detenerMonitoreo=()=>{
       if(pollTimer!=null&&typeof bindings.clearInterval==='function') bindings.clearInterval.call(bindings.window,pollTimer);
       pollTimer=null;
@@ -16944,7 +17132,8 @@ document.addEventListener('keydown',e=>{
   // F4.3 V4-only startup must preserve the existing IndexedDB state while avoiding
   // every physical legacy/cloud read. The authoritative V4 pull happens immediately after.
   async function f43LoadLocalOnly(){
-    const local=await leerLocalF1();
+    const vig=f3Guardia(false);
+    const local=vig(await leerLocalF1());
     if(local){
       db=migrarFormaDb(local.db||{});
       revisionNube=Number(local.revision)||0;
@@ -16982,6 +17171,7 @@ document.addEventListener('keydown',e=>{
     f42ActivateAdapter,
     f42RestoreAdapter,
     f42PrepararF3ParaPull,
+    f3Guardia,
     f43LoadLocalOnly,
     turnoActual,
     aviso,
@@ -17228,7 +17418,7 @@ function f6CrearAltaReal(){
       if(credentials.reuseSession){
         const current=(await sb.auth.getSession()).data.session;
         if(!current||!current.user)throw new Error('F6_SESION_REQUERIDA');
-        sesion=current;return {userId:current.user.id};
+        await f3AbrirSesion(current);return {userId:current.user.id};
       }
       const email=String(credentials.email||'').trim();
       const password=String(credentials.password||'');
@@ -17239,7 +17429,7 @@ function f6CrearAltaReal(){
       if(!result.data.session){
         const error=new Error('F6_CONFIRM_EMAIL_REQUIRED');error.code='F6_CONFIRM_EMAIL_REQUIRED';throw error;
       }
-      sesion=result.data.session;
+      await f3AbrirSesion(result.data.session);
       return {userId:result.data.user.id};
     },
     consume:(token,_userId,idempotencyKey)=>f6EdgeInvitation({action:'consume',token,idempotencyKey}),
@@ -17285,10 +17475,11 @@ function f6EsErrorSoloDuenio(error){
   return partes.some(p=>String(p==null?'':p).includes('F6_ONBOARDING_OWNER_REQUIRED'));
 }
 async function f6OnboardingPendiente(){
+  const vig=f3Guardia(false);
   if(!f3Estado.comercioId||!window.MiComercioF6Onboarding)return false;
   try{
-    f6WizardState=await window.MiComercioF6Onboarding.cargar(f3Estado.comercioId);
-  }catch(error){
+    f6WizardState=vig(await window.MiComercioF6Onboarding.cargar(f3Estado.comercioId));
+  }catch(error){vig();
     if(f6EsErrorSoloDuenio(error))return false;
     throw error;
   }
@@ -17340,9 +17531,10 @@ function f6MostrarOnboarding(state){
   $('#onboardingActions').innerHTML=`<button class="btn big" type="submit" id="f6Continuar">${label}</button>`;
 }
 async function f6EntrarAplicacion(){
-  await mostrarApp();
-  if(window.MiComercioF33) await window.MiComercioF33.inicializar();
-  await f5Inicializar();
+  const vig=f3Guardia(false);
+  vig(await mostrarApp());
+  if(window.MiComercioF33) vig(await window.MiComercioF33.inicializar());
+  vig(await f5Inicializar());
   const key='micomercio:f6:turnos:'+f3Estado.comercioId;
   const pendiente=localStorage.getItem(key);
   if(pendiente==='si'||pendiente==='no'){
@@ -17351,9 +17543,10 @@ async function f6EntrarAplicacion(){
   }
 }
 async function f6ResolverEntrada(){
-  if(typeof f3DescubrirContextoV4==='function'&&!f3Estado.comercioId)await f3DescubrirContextoV4();
-  if(await f6OnboardingPendiente()){f6MostrarOnboarding(f6WizardState);return {onboarding:true};}
-  await f6EntrarAplicacion();return {onboarding:false};
+  const vig=f3Guardia(false);
+  if(typeof f3DescubrirContextoV4==='function'&&!f3Estado.comercioId)vig(await f3DescubrirContextoV4());
+  if(vig(await f6OnboardingPendiente())){f6MostrarOnboarding(f6WizardState);return {onboarding:true};}
+  vig(await f6EntrarAplicacion());return {onboarding:false};
 }
 async function f6CompletarAltaAutenticada(credentials){
   if(!f6AltaFlow)f6AltaFlow=f6CrearAltaReal();
@@ -17448,6 +17641,7 @@ function mostrarErrorDependencia(){
         // el submit termina con una promesa rechazada y nadie avisa nada.
         try{ await f43PostLoginSuccess(); }
         catch(err){
+          if(f3EsCambioContexto(err))return;
           console.error(err);
           mostrarLogin({texto:'Entraste, pero no pudimos abrir el comercio. Revisá tu conexión y volvé a intentar.',tipo:'warn'});
         }
@@ -17483,7 +17677,7 @@ function mostrarErrorDependencia(){
       return;
     }
     if(session){
-      sesion=session;f61LimpiarAvisoSesion();
+      await f3AbrirSesion(session);
       // F3.3: la restauración nunca borra datos por licencia. Se abre la app y,
       // si el lease no permite operar, la guardia la deja en modo solo lectura.
       try{
@@ -17494,6 +17688,7 @@ function mostrarErrorDependencia(){
         if(f6InvitationReady)await f6CompletarAltaAutenticada({reuseSession:true});
         else await f6ResolverEntrada();
       }catch(err){
+        if(f3EsCambioContexto(err))return;
         console.error(err);
         // Un alta incompleta nunca entra al POS por fallback. Un comercio ya conocido
         // conserva la lectura local cuando el servidor no responde.

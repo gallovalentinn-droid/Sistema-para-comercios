@@ -264,7 +264,7 @@ test('REV70 sincroniza la memoria: sube lo pendiente, trae la nube y sigue sin c
 
 test('REV70 la lectura consulta la memoria al abrir y la guarda después de confirmar la compra', () => {
   const lector = section('async function rev84RevisarRespuesta(ov){', 'let revisionFactura=[];');
-  assert.match(lector, /const memoria=await rev70SincronizarMemoria\(f3Estado\.comercioId\);\n\s*abrirRevisionFactura\(data,\{memoria\}\);/);
+  assert.match(lector, /const memoria=vig\(await rev70SincronizarMemoria\(f3Estado\.comercioId\)\);\n\s*abrirRevisionFactura\(data,\{memoria\}\);/);
   const revision = section('function abrirRevisionFactura(', 'function rev70EstadoFila(');
   assert.match(revision, /revisionFactura=rev70PrepararFilas\(parsed,db\.productos,memoria\|\|rev70LeerMemoria\(comercioRev\)[,)]/);
   assert.match(revision, /pid=nuevo\.id; r\.refCreado=nuevo\.id;/);
@@ -329,9 +329,9 @@ test('REV71 migración: tabla con RLS, sin acceso anónimo ni TRUNCATE', () => {
 test('identidad del paquete (REV77)', () => {
   const sw = fs.readFileSync(path.join(root, 'beta/sw.js'), 'utf8');
   const manifest = JSON.parse(fs.readFileSync(path.join(root, 'integrity-manifest.json'), 'utf8'));
-  assert.match(html, /packageRevision:118,/);
-  assert.match(sw, /micomercio-beta-6\.0\.0-f6-rc2-rev118/);
-  assert.equal(manifest.packageRevision, 118);
+  assert.match(html, /packageRevision:124,/);
+  assert.match(sw, /micomercio-beta-6\.0\.0-f6-rc2-rev124/);
+  assert.equal(manifest.packageRevision, 124);
   assert.ok(manifest.files['REV71-ALIAS-FACTURA.sql']);
   assert.equal(manifest.files['REV70-ALIAS-FACTURA.sql'], undefined);
 });
