@@ -1259,7 +1259,7 @@ const MICOMERCIO_BUILD=Object.freeze({
   version:'6.0.0-f6-rc2',
   phase:'F6',
   packageRevision:124,
-  packageEdition:'2026-12-19-rev124-aislamiento-r2',
+  packageEdition:'2026-12-19-rev124-aislamiento-r3',
   baseBuild:'5.0.0-f5-rc2',
   projectionContract:'f5-projection-v1',
   configContract:'11-canonical+6-legacy-only',
@@ -1487,6 +1487,7 @@ let falloGuardadoLocal = false;
 // Un guardado que falla conserva acá sus cambios y sus operaciones hasta que un reintento los
 // confirme: un guardado posterior correcto no demuestra que el anterior haya quedado escrito.
 const guardadosSinConfirmar=new Set();
+const guardadosEnEspera=new Set(); // todavía no les tocó escribirse
 let faltaGuardadoCompleto=false;
 function hayGuardadoSinConfirmar(){return falloGuardadoLocal||faltaGuardadoCompleto||guardadosSinConfirmar.size>0;}
 let fiadoCorreccionActiva=false;
@@ -2905,7 +2906,10 @@ async function f3ProcesarOutbox({allowHidden=false}={}){
     const all=(vig(await f3LeerOutbox())).filter(o=>o&&Number(o.schemaVersion)>=4&&String(o.estado||'').includes('v4')&&o.comercioId===f3Estado.comercioId);
     const terminal=new Set(['confirmado_v4','dead_letter_v4','pausado_licencia_v4','bloqueada_v4','esperando_excepcion_v4']);
     const grupos=new Map();
-    all.filter(o=>!terminal.has(o.estado)).forEach(o=>{const k=o.streamKey||'default';if(!grupos.has(k))grupos.set(k,[]);grupos.get(k).push(o);});
+    // La edición de un producto lleva deleted_at vacío: si llega después de su borrado, lo revive. Por eso los maestros
+    // se ordenan por registro y no por tipo de operación. Se calcula acá para alcanzar a lo que ya estaba en la cola.
+    const flujo=o=>String(o.operationType||'').startsWith('maestro_')&&o.entityId?'maestro:'+o.entityId:o.streamKey||'default';
+    all.filter(o=>!terminal.has(o.estado)).forEach(o=>{const k=flujo(o);if(!grupos.has(k))grupos.set(k,[]);grupos.get(k).push(o);});
     let procesadas=0,quedanListas=false;
     for(const arr of grupos.values()){
       arr.sort((a,b)=>(Number(a.localSeq)||0)-(Number(b.localSeq)||0)||(Number(a.opOrder)||0)-(Number(b.opOrder)||0)||String(a.createdAt).localeCompare(String(b.createdAt)));
@@ -3252,20 +3256,22 @@ function marcarPersistenciaError(e){
     setTimeout(()=>{pintarFoot();aviso('No se pudo guardar en este dispositivo. No cierres ni recargues hasta sincronizar o liberar espacio.','bad');},0);
   }else setTimeout(()=>pintarFoot(),0);
 }
-function encolarPersistenciaIdb(fn){
+// Lo que baja del servidor se vuelve a pedir desde donde quedó: cerrar la sesión no necesita esperarlo.
+let descargasIdbPendientes=0;
+function encolarPersistenciaIdb(fn,{descarga=false}={}){
   const vig=f3Guardia(false);
-  persistenciasIdbPendientes++;
-  const ejecutar=async()=>{try{vig();const r=await fn();marcarPersistenciaOk();return r;}catch(e){if(e?.message!=='COMPRA_FACTURA_DUPLICADA'&&!f3EsCambioContexto(e))marcarPersistenciaError(e);throw e;}finally{persistenciasIdbPendientes=Math.max(0,persistenciasIdbPendientes-1);}};
+  persistenciasIdbPendientes++;if(descarga)descargasIdbPendientes++;
+  const ejecutar=async()=>{try{vig();const r=await fn();marcarPersistenciaOk();return r;}catch(e){if(e?.message!=='COMPRA_FACTURA_DUPLICADA'&&!f3EsCambioContexto(e))marcarPersistenciaError(e);throw e;}finally{persistenciasIdbPendientes=Math.max(0,persistenciasIdbPendientes-1);if(descarga)descargasIdbPendientes--;}};
   const p=colaPersistenciaIdb.then(ejecutar,ejecutar);
   colaPersistenciaIdb=p.catch(()=>false);
   return p;
 }
 async function esperarPersistenciaLocal(){ try{await colaPersistenciaIdb;return !falloGuardadoLocal;}catch(e){return false;} }
-// Espera todas las escrituras en curso, reintenta las que fallaron y dice si quedó todo guardado.
+// Espera las escrituras propias en curso, reintenta las que fallaron y dice si quedó todo guardado.
 async function confirmarGuardadoLocal(limite=20000){
   const vig=f3Guardia(false);let reloj=null,vencido=false;
   // Al terminar una escritura, su proceso puede encolar otra: se cede el turno antes de mirar.
-  const asentar=async()=>{for(let i=0;i<50&&!vencido;i++){await esperarPersistenciaLocal();await new Promise(r=>setTimeout(r,0));if(!persistenciasIdbPendientes)return vig.mismaSesion();}return false;};
+  const asentar=async()=>{while(!vencido){await esperarPersistenciaLocal();await new Promise(r=>setTimeout(r,0));if(persistenciasIdbPendientes<=descargasIdbPendientes)return vig.mismaSesion();}return false;};
   const confirmar=async()=>{
     if(!await asentar())return false;
     if(!hayGuardadoSinConfirmar())return true;
@@ -3275,34 +3281,12 @@ async function confirmarGuardadoLocal(limite=20000){
   try{return await Promise.race([confirmar(),new Promise(r=>{reloj=setTimeout(()=>{vencido=true;r(false);},limite);})]);}
   finally{clearTimeout(reloj);}
 }
-// Vuelve a guardar lo que falló, en una sola transacción. De cada registro se guarda el valor actual
-// (no el del intento fallido, que pudo quedar viejo) y cada operación entra una sola vez.
+// Vuelve a guardar lo que falló. Se decide al llegar su turno: otra escritura pudo haberlo recuperado antes.
 function recuperarGuardadoLocal(){
   const vig=f3Guardia(false);
-  const pendientes=[...guardadosSinConfirmar],completo=faltaGuardadoCompleto,registros=new Map();
-  const anotar=(coleccion,id)=>{
-    if(!registros.has(coleccion))registros.set(coleccion,new Map());
-    const actual=(db[coleccion]||[]).find(x=>x.id===id);
-    registros.get(coleccion).set(id,actual?clonarLocal(actual):null);
-  };
-  if(completo)SYNC_COLECCIONES.forEach(k=>registros.set(k,new Map((db[k]||[]).map(x=>[x.id,clonarLocal(x)]))));
-  else pendientes.forEach(c=>{c.puts.forEach(x=>anotar(x.coleccion,x.valor.id));c.deletes.forEach(x=>anotar(x.coleccion,x.id));});
-  const operaciones=pendientes.flatMap(operacionesDeCambios);
-  if(operaciones.length)pendienteSubir=true;
   return encolarPersistenciaIdb(async()=>{
-    cerrarIdb(); // una conexión que el navegador cerró no se recupera sola
-    const d=vig(await abrirIdb());
-    const tx=d.transaction([...registros.keys(),F1_META_STORE,F1_OUTBOX_STORE],'readwrite');
-    const outbox=tx.objectStore(F1_OUTBOX_STORE),existentes=new Set(vig(await idbReq(outbox.getAllKeys())));
-    registros.forEach((filas,coleccion)=>{
-      const os=tx.objectStore(coleccion);if(completo)os.clear();
-      filas.forEach((valor,id)=>{if(valor)os.put(valor);else os.delete(id);});
-    });
-    tx.objectStore(F1_META_STORE).put({key:'state',value:estadoMetaIdb()});
-    f3PersistirEstadoEnTx(tx);
-    operaciones.forEach(o=>{if(!existentes.has(o.operationId))outbox.put(clonarLocal(o));});
-    vig(await idbTx(tx));
-    pendientes.forEach(c=>{c.guardado=true;guardadosSinConfirmar.delete(c);});
+    const completo=faltaGuardadoCompleto;
+    vig(await persistirCambiosIdb(null,{completo}));
     if(completo)faltaGuardadoCompleto=false;
     return true;
   });
@@ -3349,32 +3333,56 @@ async function persistirMetaIdb(){
   f3PersistirEstadoEnTx(tx);
   vig(await idbTx(tx)); return true;
 }
-async function persistirCambiosIdb(cambios){
+// Escribe los cambios recibidos junto con todo lo que había fallado antes, en una sola transacción. Así una
+// operación nunca queda en la cola sin las anteriores y el envío, que respeta la secuencia, no puede adelantarla.
+async function persistirCambiosIdb(cambios,{completo=false}={}){
   const vig=f3Guardia(false);
-  if(!cambios||!cambios.hayCambios) return persistirMetaIdb();
-  const colecciones=[...new Set([...cambios.puts.map(x=>x.coleccion),...cambios.deletes.map(x=>x.coleccion)])];
+  const anteriores=[...guardadosSinConfirmar],nuevo=cambios&&cambios.hayCambios&&!anteriores.includes(cambios)?cambios:null;
+  const lista=nuevo?[...anteriores,nuevo]:anteriores;
+  if(!lista.length&&!completo) return persistirMetaIdb();
+  const filas=new Map();
+  const poner=(coleccion,id,valor)=>{if(!filas.has(coleccion))filas.set(coleccion,new Map());filas.get(coleccion).set(id,valor);};
+  const aplicar=c=>{c.puts.forEach(x=>poner(x.coleccion,x.valor.id,x.valor));c.deletes.forEach(x=>poner(x.coleccion,x.id,null));};
+  if(completo)SYNC_COLECCIONES.forEach(k=>filas.set(k,new Map((db[k]||[]).map(x=>[x.id,x]))));
+  else{
+    anteriores.forEach(aplicar);
+    // Lo que falló pudo quedar viejo: vale el dato actual, salvo que ya lo haya tocado un cambio que todavía
+    // espera su turno. Ese se escribe después con su propia operación, o se deshace si es una compra que falla.
+    const enEspera=new Set();
+    guardadosEnEspera.forEach(c=>{if(!lista.includes(c)){c.puts.forEach(x=>enEspera.add(x.coleccion+':'+x.valor.id));c.deletes.forEach(x=>enEspera.add(x.coleccion+':'+x.id));}});
+    filas.forEach((m,coleccion)=>[...m.keys()].forEach(id=>{if(!enEspera.has(coleccion+':'+id))m.set(id,(db[coleccion]||[]).find(x=>x.id===id)||null);}));
+    if(nuevo)aplicar(nuevo);
+  }
   const conBackend=!!(sb&&sesion);
-  const stores=[...colecciones,F1_META_STORE,...(conBackend?[F1_OUTBOX_STORE]:[])];
+  if(conBackend&&anteriores.some(c=>c.operationId))pendienteSubir=true;
+  if(anteriores.length||completo)cerrarIdb(); // una conexión que el navegador cerró no se recupera sola
+  const stores=[...filas.keys(),F1_META_STORE,...(conBackend?[F1_OUTBOX_STORE]:[])];
   const d=vig(await abrirIdb());
   const tx=d.transaction(stores,'readwrite');
-  if(cambios.compraFactura&&stores.includes('movs')){
+  if(nuevo&&nuevo.compraFactura&&stores.includes('movs')){
     const movimientos=vig(await idbReq(tx.objectStore('movs').getAll()));
-    if(compraFacturaRegistrada(cambios.compraFactura,movimientos)){
+    if(compraFacturaRegistrada(nuevo.compraFactura,movimientos)){
       const fin=idbTx(tx);
       tx.abort();
       vig(await fin.catch(()=>{}));
       throw new Error('COMPRA_FACTURA_DUPLICADA');
     }
   }
-  cambios.puts.forEach(x=>tx.objectStore(x.coleccion).put(clonarLocal(x.valor)));
-  cambios.deletes.forEach(x=>tx.objectStore(x.coleccion).delete(x.id));
+  // Una operación recuperada puede haber entrado antes: no se la devuelve a pendiente.
+  const existentes=conBackend&&anteriores.length?new Set(vig(await idbReq(tx.objectStore(F1_OUTBOX_STORE).getAllKeys()))):new Set();
+  filas.forEach((m,coleccion)=>{
+    const os=tx.objectStore(coleccion);if(completo)os.clear();
+    m.forEach((valor,id)=>{if(valor)os.put(clonarLocal(valor));else os.delete(id);});
+  });
   tx.objectStore(F1_META_STORE).put({key:'state',value:estadoMetaIdb()});
-  f3PersistirEstadoEnTx(tx,cambios.esCompraFactura);
+  f3PersistirEstadoEnTx(tx,!!(nuevo&&nuevo.esCompraFactura));
   // Una outbox solo tiene sentido si existe un destino remoto autenticado.
   // En modo local los cambios ya quedaron aplicados atómicamente en sus stores.
   // F3 shadow: operación v4 tipada + cambio local quedan atómicos en IndexedDB.
-  if(conBackend) operacionesDeCambios(cambios).forEach(o=>tx.objectStore(F1_OUTBOX_STORE).put(clonarLocal(o)));
-  vig(await idbTx(tx)); return true;
+  if(conBackend)lista.flatMap(operacionesDeCambios).forEach(o=>{if(!existentes.has(o.operationId))tx.objectStore(F1_OUTBOX_STORE).put(clonarLocal(o));});
+  vig(await idbTx(tx));
+  anteriores.forEach(c=>{c.guardado=true;guardadosSinConfirmar.delete(c);});
+  return true;
 }
 function operacionesDeCambios(cambios){
   if(!cambios.operationId) return [];
@@ -3391,10 +3399,12 @@ function operacionesDeCambios(cambios){
   },...(cambios.v4Operations||[])];
 }
 function guardarLocal(cambios=null,{full=false}={}){
+  if(cambios)guardadosEnEspera.add(cambios);
   return encolarPersistenciaIdb(async()=>{
+    guardadosEnEspera.delete(cambios);
     try{
       // Si otro reintento ya guardó estos cambios, repetirlos podría pisar una edición posterior.
-      const r=await (full?reemplazarIdbDesdeDb(db):(cambios&&!cambios.guardado?persistirCambiosIdb(cambios):persistirMetaIdb()));
+      const r=await (full?(guardadosSinConfirmar.size?persistirCambiosIdb(null,{completo:true}):reemplazarIdbDesdeDb(db)):(cambios&&!cambios.guardado?persistirCambiosIdb(cambios):persistirMetaIdb()));
       if(full)faltaGuardadoCompleto=false;
       else if(cambios){cambios.guardado=true;guardadosSinConfirmar.delete(cambios);}
       return r;
@@ -4042,7 +4052,7 @@ function f3CerrarContextoDatos(){
   f32DetenerPull();
   if(window.MiComercioF43)window.MiComercioF43.olvidarContexto();
   cerrarIdb();
-  guardadosSinConfirmar.clear();faltaGuardadoCompleto=false;falloGuardadoLocal=false;avisoFalloGuardadoMostrado=false;
+  guardadosSinConfirmar.clear();guardadosEnEspera.clear();faltaGuardadoCompleto=false;falloGuardadoLocal=false;avisoFalloGuardadoMostrado=false;
   sesion=null;db=VACIA();snapshotLocal=null;ultimaNubeDb=null;revisionNube=0;cambioLocalSeq=0;pendienteSubir=false;ultimaSync=null;
   f3Estado=f3EstadoInicial();f3ContextoServidorVerificado=false;
   f3OpsPendientesEnGuardar=[];f3DrainPendiente=false;f3DrainPendienteAllowHidden=false;f32RevisionLocalInicialScope='';f32RecuperacionReplay=false;
@@ -14266,7 +14276,7 @@ async function f32PersistirDatoEntrante({puts=[],deletes=[]}){
     puts.forEach(x=>tx.objectStore(x.coleccion).put(clonarLocal(x.valor)));
     deletes.forEach(x=>tx.objectStore(x.coleccion).delete(x.id));
     vig(await idbTx(tx)); return true;
-  });
+  },{descarga:true});
 }
 async function f32PersistirConfigEntranteSinCursor(configPatch,configSyncAt){
   const vig=f3Guardia();
@@ -14281,7 +14291,7 @@ async function f32PersistirConfigEntranteSinCursor(configPatch,configSyncAt){
     const tx=d.transaction(F1_META_STORE,'readwrite');
     tx.objectStore(F1_META_STORE).put({key:'state',value:meta});
     vig(await idbTx(tx)); return true;
-  });
+  },{descarga:true});
 }
 async function f32PersistirFinalizacion({mutarPull=null}={}){
   const vig=f3Guardia();
@@ -14296,7 +14306,7 @@ async function f32PersistirFinalizacion({mutarPull=null}={}){
       tx.objectStore(F1_META_STORE).put({key:'state',value:meta});
       f3PersistirEstadoEnTx(tx);
       vig(await idbTx(tx)); return true;
-    }));
+    },{descarga:true}));
   }catch(e){vig();
     f3Estado.pull=pullAntes;
     throw e;
@@ -14343,7 +14353,9 @@ async function f32LeerOutboxEstable(){
     vig(await esperarPersistenciaLocal());
     const rows=vig(await f32LeerOutbox());
     if(Number(persistenciasIdbPendientes)||0) continue;
-    return rows;
+    // Lo que no se pudo guardar sigue en memoria: también es un cambio propio pendiente.
+    const ids=new Set(rows.map(o=>o.operationId));
+    return [...rows,...[...guardadosSinConfirmar].flatMap(operacionesDeCambios).filter(o=>!ids.has(o.operationId))];
   }
   throw new Error('F32_OUTBOX_NO_ESTABLE');
 }

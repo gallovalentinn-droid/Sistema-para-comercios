@@ -119,6 +119,13 @@ const casos={
     });
     assert.notEqual(r.b.base,r.baseA);assert.equal(r.b.productos,0);assert.equal(r.b.fallo,false);assert.deepEqual(r.propios,['De B']);assert.deepEqual(r.a,['De A'],'nada de A pasa a B ni al revés');
   },
+  async 'cerrar mientras baja el historial no muestra una falla que no existe'(p){
+    const r=await p.evaluate(async()=>{
+      let n=0,sigue=true;const bajar=(async()=>{while(sigue){n++;await f32PersistirDatoEntrante({puts:[{coleccion:'clientes',valor:{id:'c'+n,nombre:'Cliente '+n}}]});}})().catch(e=>e.message);
+      while(n<20)await new Promise(s=>setTimeout(s,5));T.crear('Durante la descarga');const salio=await cerrarSesion();sigue=salio;const fin=await bajar;return {salio,fin,recargas:T.recargas,titulo:T.estadoActual().titulo,...await T.leer()};
+    });
+    assert.equal(r.salio,true);assert.equal(r.titulo,'');assert.equal(r.recargas,1);assert.equal(r.fin,'F3_CONTEXTO_CERRADO','la descarga se corta al cerrar');assert.deepEqual(r.productos.map(x=>x[0]),['Durante la descarga']);assert.equal(textoV3(r.ops,'Durante la descarga'),1);
+  },
   async 'una compra de factura que falla se deshace y no se recupera'(p){
     const r=await p.evaluate(async()=>{
       await T.crear('Base');compraFacturaEnPersistencia=true;T.falla=true;await T.crear('De la compra');

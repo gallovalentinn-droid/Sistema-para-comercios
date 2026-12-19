@@ -145,10 +145,12 @@ async function vaciarCola(page){
   const browser=await chromium.launch({executablePath:process.env.CHROME,headless:true}),errores=[],externas=[];
   const contexto=async()=>{
     const ctx=await browser.newContext({viewport:{width:1366,height:900},locale:'es-AR',timezoneId:'America/Argentina/Buenos_Aires',serviceWorkers:'block'});
-    ctx.reglas={retener:null,cortar:null};
+    ctx.reglas={retener:null,cortar:null,rechazar:null};
     await ctx.route('**/*',async x=>{
       const q=x.request(),u=q.url(),k=ctx.reglas.retener;
       if(!(LOCAL.test(u)||u.startsWith('data:')||u.startsWith('blob:'))){externas.push(u);return x.abort();}
+      // Un rechazo pasajero de PostgreSQL (40001): la operación se reintenta sin frenar al resto.
+      if(ctx.reglas.rechazar&&ctx.reglas.rechazar.test(u)&&q.method()!=='OPTIONS')return x.fulfill({status:409,contentType:'application/json',headers:{'access-control-allow-origin':'*'},body:'{"code":"40001","message":"could not serialize access"}'}).catch(()=>{});
       if(ctx.reglas.cortar&&ctx.reglas.cortar.test(u)&&q.method()!=='OPTIONS')return x.abort('internetdisconnected').catch(()=>{});
       if(k&&k.url.test(u)&&q.method()!=='OPTIONS'&&(q.method()==='GET')===k.descarga){
         ctx.reglas.retener=null;const resp=await x.fetch().catch(()=>null);k.llego();const modo=await k.soltar;
@@ -296,6 +298,71 @@ async function vaciarCola(page){
       await salir(page);await ingresar(page,UNO);const q=await vaciarCola(page);
       for(const x of ops)ver(sql(OPERACIONES[x].cuenta(UNO,ms[x]))==='1',`guardado fallido: al volver Uno, ${x} llega una sola vez (${sql(OPERACIONES[x].cuenta(UNO,ms[x]))})${q.length?' → '+q.join(' | '):''}`);
       const b=await ajeno(page,UNO,DOS);ver(!b.length,`guardado fallido: Uno no tiene nada de Dos${b.length?' → '+b.join(', '):''}`);
+    }
+    // 7c. Dos equipos del mismo comercio: lo que falló y se recupera no puede pisar lo posterior (revisión de r2).
+    if(activo('orden')){
+      const a=await contexto(),b=await contexto();await ingresar(a.page,UNO);await ingresar(b.page,UNO);await turno(a.page);await vaciarCola(a.page);
+      const fallar=page=>page.evaluate(()=>{const o=IDBDatabase.prototype.transaction;globalThis.__falla=false;IDBDatabase.prototype.transaction=function(...x){if(globalThis.__falla&&x[1]==='readwrite')throw new DOMException('Prueba local','QuotaExceededError');return o.apply(this,x);};});
+      await fallar(a.page);
+      const crear=(nombre,precio)=>a.page.evaluate(({nombre,precio})=>{const p={id:uid(),nombre,rubro:'Bebidas',unidad:'unidad',precio,costo:50,stock:0,stockBase:0,minimo:0,proveedor:'',ean:''};db.productos.push(p);return guardar().then(()=>true);},{nombre,precio});
+      const editar=(nombre,precio,falla)=>a.page.evaluate(async({nombre,precio,falla})=>{globalThis.__falla=falla;db.productos.find(p=>p.nombre===nombre).precio=precio;const ok=await guardar().then(()=>true,()=>false);globalThis.__falla=false;return ok;},{nombre,precio,falla:!!falla});
+      const eliminar=nombre=>a.page.evaluate(nombre=>{db.productos=db.productos.filter(p=>p.nombre!==nombre);return guardar().then(()=>true);},nombre);
+      const fila=(nombre,campo)=>sql(`select ${campo} from productos where comercio_id='${UNO.id}' and nombre='${nombre}'`);
+      const precioEn=(page,nombre)=>page.evaluate(n=>db.productos.find(p=>p.nombre===n)?.precio??null,nombre);
+      const bajar=async(page,cond,arg)=>{const fin=Date.now()+30000;for(;;){await page.evaluate(()=>f32SincronizarAhora().catch(()=>{}));if(await page.evaluate(cond,arg))return true;if(Date.now()>fin)return false;await page.waitForTimeout(400);}};
+      const reabrir=async x=>{await x.page.waitForFunction(()=>!pendienteSubir&&!persistenciasIdbPendientes,null,{timeout:30000}).catch(()=>{});await x.page.reload();await listo(x.page,UNO.id,true);};
+      const precio=marca(UNO,'orden precio');await crear(precio,80);await vaciarCola(a.page);
+      ver(await bajar(b.page,n=>db.productos.find(p=>p.nombre===n)?.precio===80,precio),'orden: el segundo equipo recibe el producto a $80');
+      const f1=await editar(precio,100,true),f2=await editar(precio,250),q1=await vaciarCola(a.page),srv=fila(precio,'precio::float8');
+      ver(!f1&&f2&&!q1.length&&srv==='250',`orden: $80, $100 fallido, $250 → servidor ${srv}${q1.length?' → '+q1.join(' | '):''}`);
+      // El segundo equipo baja hasta la última versión del servidor y se compara lo que muestra.
+      await bajar(b.page,n=>db.productos.find(p=>p.nombre===n)?.precio===250,precio);const en=[await precioEn(a.page,precio),await precioEn(b.page,precio)];
+      ver(en.join()==='250,250',`orden: equipo uno ${en[0]}, equipo dos ${en[1]}`);
+      const varias=marca(UNO,'orden varias');await crear(varias,10);for(const n of [20,30,40])await editar(varias,n,true);await editar(varias,55);const q2=await vaciarCola(a.page);
+      await bajar(b.page,n=>db.productos.find(p=>p.nombre===n)?.precio===55,varias);
+      ver(!q2.length&&fila(varias,'precio::float8')==='55'&&await precioEn(b.page,varias)===55,`orden: tres fallas seguidas y una correcta → servidor ${fila(varias,'precio::float8')}, equipo dos ${await precioEn(b.page,varias)}`);
+      const borrados=[];
+      for(let i=0;i<6;i++){
+        const m=marca(UNO,'orden borrado');borrados.push(m);await crear(m,10);await vaciarCola(a.page);await bajar(b.page,n=>db.productos.some(p=>p.nombre===n),m);
+        if(i<3){await editar(m,20,true);await eliminar(m);} // edición fallida y borrado
+        else{await a.ctx.setOffline(true);await a.page.waitForFunction(()=>!enLinea);await editar(m,20);await eliminar(m);await a.ctx.setOffline(false);await a.page.waitForFunction(()=>enLinea);} // las dos sin conexión
+        await vaciarCola(a.page);
+      }
+      const vivos=borrados.filter(m=>fila(m,'deleted_at is null')!=='f');
+      ver(!vivos.length,`orden: ${borrados.length-vivos.length} de ${borrados.length} productos editados y eliminados quedan eliminados en el servidor`);
+      await bajar(b.page,ns=>!db.productos.some(p=>ns.includes(p.nombre)),borrados);
+      const sobran=async p=>(await p.evaluate(ns=>db.productos.filter(x=>ns.includes(x.nombre)).length,borrados));
+      ver(!(await sobran(a.page))&&!(await sobran(b.page)),'orden: los eliminados no aparecen en ninguno de los dos equipos');
+      // Stock y venta: cada movimiento entra una vez y los dos equipos calculan lo mismo.
+      const st=marca(UNO,'orden stock');await crear(st,100);await vaciarCola(a.page);
+      const mover=(n,cant,falla)=>a.page.evaluate(async({n,cant,falla})=>{globalThis.__falla=falla;const p=db.productos.find(x=>x.nombre===n);p.stock=Number(p.stock)+cant;movimiento(p.id,'ingreso',cant,n+' +'+cant);const ok=await guardar().then(()=>true,()=>false);globalThis.__falla=false;return ok;},{n,cant,falla:!!falla});
+      const vender=(n,falla)=>a.page.evaluate(async({n,falla})=>{globalThis.__falla=falla;const p=db.productos.find(x=>x.nombre===n);ticket=[{id:uid(),tipo:'producto',prodId:p.id,nombre:n,precio:p.precio,cant:1}];recibido='';clienteFiado='';if(cerrarVenta('efectivo')===false)throw new Error('VENTA_NO_CERRADA');await colaPersistenciaIdb;globalThis.__falla=false;document.querySelectorAll('.ov').forEach(o=>o.remove());},{n,falla:!!falla});
+      await mover(st,10);await mover(st,5,true);await vender(st,true);await vender(st);await mover(st,3);const q3=await vaciarCola(a.page);
+      const n=sql(`select (select count(*)||'/'||coalesce(sum(cantidad),0)::float8 from movimientos_stock m join productos p on p.id=m.producto_id where p.comercio_id='${UNO.id}' and p.nombre='${st}')||' '||(select count(*) from venta_items where nombre_snapshot='${st}')`);
+      const stock=p=>p.evaluate(n=>Number(db.productos.find(x=>x.nombre===n)?.stock),st);await bajar(b.page,n=>Number(db.productos.find(x=>x.nombre===n)?.stock)===16,st);
+      ver(!q3.length&&n==='5/16 2'&&await stock(a.page)===16&&await stock(b.page)===16,`orden: stock y ventas fallidos → servidor ${n} (movimientos/stock ventas), equipo uno ${await stock(a.page)}, equipo dos ${await stock(b.page)}${q3.length?' → '+q3.join(' | '):''}`);
+      // Cerrar y volver a abrir los dos equipos.
+      await reabrir(a);await reabrir(b);await vaciarCola(a.page);await vaciarCola(b.page);
+      for(const [quien,x] of [['uno',a],['dos',b]]){
+        await bajar(x.page,n=>db.productos.find(p=>p.nombre===n)?.precio===250,precio);const v=[await precioEn(x.page,precio),await precioEn(x.page,varias),await stock(x.page),await sobran(x.page)].join();
+        ver(v==='250,55,16,0',`orden: después de reiniciar, equipo ${quien} tiene ${v} (precio, varias, stock, eliminados)`);
+      }
+      ver(fila(precio,'precio::float8')==='250'&&!borrados.some(m=>fila(m,'deleted_at is null')!=='f'),'orden: después de reiniciar, el servidor conserva $250 y los eliminados');
+      await a.ctx.close();await b.ctx.close();
+    }
+    // 7d. Una venta espera reintento y la persona cierra la caja: el cierre no puede dejarla afuera.
+    if(activo('cierre_orden')){
+      const bien=[];
+      for(let i=0;i<3;i++){
+        await turno(page);const m0=marca(UNO,'antes'),m=marca(UNO,'venta en espera'),c=marca(UNO,'cierre');
+        await hacer(page,'venta',m0);await vaciarCola(page);
+        ctx.reglas.rechazar=OPERACIONES.venta.envio;await hacer(page,'venta',m);
+        await page.waitForFunction(async m=>(await f3LeerOutbox()).some(o=>o.operationType==='registrar_venta_v4'&&o.estado==='reintento_v4'&&JSON.stringify(o).includes(m)),m);
+        await hacer(page,'cierre',c);await page.evaluate(()=>f3ProcesarOutbox({allowHidden:true}));await page.waitForTimeout(800);
+        const antes=sql(OPERACIONES.cierre.cuenta(UNO,c));ctx.reglas.rechazar=null;const q=await vaciarCola(page);
+        const s=`cierre antes que la venta: ${antes==='1'?'sí':'no'}, ventas ${sql(OPERACIONES.venta.cuenta(UNO,m))}, cierres ${sql(OPERACIONES.cierre.cuenta(UNO,c))}${q.length?' → '+q.join(' | '):''}`;bien.push(s);
+      }
+      ver(bien.every(s=>s==='cierre antes que la venta: no, ventas 1, cierres 1'),'cierre con una venta en espera: '+[...new Set(bien)].join(' // '));
     }
     // 8. Recorrido tal como lo hace la persona, con la página nueva que abre Cerrar sesión.
     if(activo('recarga')&&await page.evaluate(()=>typeof f3RecargarTrasSalir==='function')){
