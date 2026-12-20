@@ -1,27 +1,46 @@
 -- PROPUESTA. Aplicada solo en Docker; producción necesita autorización aparte.
 -- Una venta ya cobrada sin conexión entra aunque otro equipo haya eliminado el producto mientras tanto.
 -- Hoy private._f5_registrar_venta_offline la rechaza con PRODUCTO_INVALIDO y queda trabada en el equipo.
--- El producto sigue teniendo que existir y ser del comercio. No se reactiva, no cambian tablas ni datos,
+-- El producto sigue teniendo que existir y ser del comercio. No se reactiva, no cambian tablas, datos ni permisos,
 -- y la misma venta sin autorización offline (private._registrar_venta_v4) ya se acepta así.
 -- No cambia la validación del cliente: un fiado a un cliente eliminado se sigue rechazando.
--- Se puede ejecutar dos veces. Si la función no es la esperada, se detiene sin cambiar nada.
+-- Solo actúa sobre una definición conocida, comparada completa. Ante cualquier diferencia se detiene sin cambiar nada.
+-- Se puede ejecutar dos veces.
 begin;
 set local lock_timeout = '5s';
 do $aplicar$
 declare
-  v_firma constant text := 'private._f5_registrar_venta_offline(text,uuid,jsonb)';
-  v_cond constant text := ' and p.deleted_at is null';
-  v_def text := pg_get_functiondef(v_firma::regprocedure);
-  v_veces integer := (length(v_def) - length(replace(v_def, v_cond, ''))) / length(v_cond);
+  v_firma constant regprocedure := 'private._f5_registrar_venta_offline(text,uuid,jsonb)'::regprocedure;
+  -- Huella md5 del cuerpo completo, sin los retornos de carro. Cada par es (exige producto activo, no lo exige).
+  c_exige constant text[] := array[
+    '1a88108cd4cd4a182207aad02e8de32b',  -- producción, copia del 7/10/2026
+    '3d46c92b7ef5b4462fda6e2b60deab2a']; -- Docker, con el costo estimado de la etapa 1
+  c_acepta constant text[] := array[
+    '86168b323709e1a10736afd80fe95a37',
+    'c840319b895344289c4009e386f14f95'];
+  c_cond constant text := ' and p.deleted_at is null';
+  v_huella text;
+  v_par integer;
+  v_permisos text;
 begin
-  if v_veces = 0 and position('PRODUCTO_INVALIDO' in v_def) > 0 and position('p.deleted_at' in v_def) = 0 then
-    return; -- ya estaba aplicada
+  -- Además del cuerpo: tipo, lenguaje, SECURITY DEFINER, search_path y demás atributos.
+  select md5(replace(p.prosrc, chr(13), '')), p.proacl::text into v_huella, v_permisos
+    from pg_proc p join pg_language l on l.oid = p.prolang
+   where p.oid = v_firma and l.lanname = 'plpgsql' and p.prorettype = 'jsonb'::regtype and p.prokind = 'f'
+     and p.prosecdef and p.proconfig = array['search_path=""'] and p.provolatile = 'v' and p.proparallel = 'u'
+     and not p.proisstrict and not p.proleakproof and not p.proretset
+     and pg_get_function_identity_arguments(p.oid) = 'p_operation_id text, p_comercio_id uuid, p_payload jsonb';
+  if v_huella = any (c_acepta) then return; end if; -- ya estaba aplicada
+  v_par := array_position(c_exige, v_huella);
+  if v_par is null then
+    raise exception 'VENTA_OFFLINE_FUNCION_DISTINTA' using errcode = '55000',
+      hint = 'La función no es ninguna de las revisadas. Comparar su definición antes de seguir.';
   end if;
-  -- Dos controles: el producto del renglón y cada componente de un combo.
-  if v_veces <> 2 or (length(v_def) - length(replace(v_def, 'PRODUCTO_INVALIDO', ''))) / length('PRODUCTO_INVALIDO') <> 2 then
-    raise exception 'VENTA_OFFLINE_FUNCION_DISTINTA' using errcode = '55000';
+  execute replace(pg_get_functiondef(v_firma), c_cond, '');
+  if not exists (select 1 from pg_proc p where p.oid = v_firma and md5(replace(p.prosrc, chr(13), '')) = c_acepta[v_par]
+      and p.prosecdef and p.proconfig = array['search_path=""'] and p.proacl::text is not distinct from v_permisos) then
+    raise exception 'VENTA_OFFLINE_RESULTADO_DISTINTO' using errcode = '55000';
   end if;
-  execute replace(v_def, v_cond, '');
 end;
 $aplicar$;
 commit;
