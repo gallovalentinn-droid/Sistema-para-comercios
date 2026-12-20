@@ -1259,7 +1259,7 @@ const MICOMERCIO_BUILD=Object.freeze({
   version:'6.0.0-f6-rc2',
   phase:'F6',
   packageRevision:126,
-  packageEdition:'2026-12-20-rev126-eliminaciones-r1',
+  packageEdition:'2026-12-20-rev126-eliminaciones-r2',
   baseBuild:'5.0.0-f5-rc2',
   projectionContract:'f5-projection-v1',
   configContract:'11-canonical+6-legacy-only',
@@ -2523,15 +2523,35 @@ function f3OperacionMaestro(tipo,entityId,payload){
   if(op){op.entityId=entityId||'';op.session=null;op.dependencias=null;}
   return op;
 }
+// Columnas que cambió una edición. El resto no viaja: otro equipo pudo haberlo cambiado mientras tanto.
+// null significa fila completa: un alta, o una edición guardada antes de REV126.
+function f3CamposEditados(coleccion,antes,ahora){
+  const a=coleccion==='combos'?{...antes.row,items:antes.items}:antes,b=coleccion==='combos'?{...ahora.row,items:ahora.items}:ahora;
+  if(!a.id||a.id!==b.id)return null;
+  const campos=new Set(Object.keys(b).filter(k=>!['id','comercio_id','legacy_id','deleted_at','updated_at_device'].includes(k)&&JSON.stringify(a[k])!==JSON.stringify(b[k])));
+  const juntos=(si,...con)=>{if(si.some(k=>campos.has(k)))con.forEach(k=>campos.add(k));};
+  // Datos que el servidor valida juntos, o que no significan lo mismo por separado.
+  if(coleccion==='productos'){
+    juntos(['unidad','origen_id'],'unidad','origen_id','por_atado','precios_por_peso','costo','precio');
+    juntos(['precios_por_peso'],'unidad','origen_id');
+    juntos(['archivado_at','archivado_por','archivo_historial'],'archivado_at','archivado_por','archivo_historial');
+  }
+  if(coleccion==='promociones'){
+    juntos(['tipo','producto_id','objetivo_texto','porcentaje'],'tipo','producto_id','objetivo_texto','porcentaje');
+    juntos(['desde','hasta'],'desde','hasta');
+  }
+  return [...campos];
+}
 function f3MaestroOpsDesdeCambios(cambios){
   if(!f3Activo()||f3SuprimirMaestrosAuto>0||!cambios) return [];
   const out=[];
   for(const x of cambios.puts||[]){
-    const v=x.valor||{};
-    if(x.coleccion==='productos') out.push(f3OperacionMaestro('maestro_producto_upsert_v4',v._v4id,f3PayloadProducto(v)));
-    else if(x.coleccion==='clientes') out.push(f3OperacionMaestro('maestro_cliente_upsert_v4',v._v4id,f3PayloadCliente(v)));
-    else if(x.coleccion==='combos') out.push(f3OperacionMaestro('maestro_combo_upsert_v4',v._v4id,f3PayloadCombo(v)));
-    else if(x.coleccion==='promociones') out.push(f3OperacionMaestro('maestro_promocion_upsert_v4',v._v4id,f3PayloadPromocion(v)));
+    const v=x.valor||{},armar=({productos:f3PayloadProducto,clientes:f3PayloadCliente,combos:f3PayloadCombo,promociones:f3PayloadPromocion})[x.coleccion];
+    if(!armar)continue;
+    const payload=armar(v),op=f3OperacionMaestro(`maestro_${{productos:'producto',clientes:'cliente',combos:'combo',promociones:'promocion'}[x.coleccion]}_upsert_v4`,v._v4id,payload);
+    const previo=cambios.previos&&cambios.previos.get(x.coleccion+':'+v.id);
+    if(op&&previo&&previo._v4id){const campos=f3CamposEditados(x.coleccion,armar(previo),payload);if(campos)op.campos=campos;}
+    out.push(op);
   }
   for(const x of cambios.deletes||[]){
     if(!['productos','clientes','combos','promociones'].includes(x.coleccion)||!f3EsUuid(x.v4id)) continue;
@@ -2591,6 +2611,7 @@ async function f3GuardarMaestroCanonico(op,tabla,row){
   // Solo recuperación: nunca convertir el reloj de otra caja en una regla que
   // descarte ediciones nuevas. La marca ya persiste fuera del payload original.
   const recuperada=!!(op.recuperacionMaestro||op.f33&&op.f33.reintentadoAt);
+  let campos=Array.isArray(op.campos)?op.campos:null,atrasada=false;
   const buscar=async()=>{
     const {data,error}=vig(await sb.from(tabla).select('id,legacy_id,updated_at_device,updated_at_server,deleted_at').eq('comercio_id',cid).eq('id',id).maybeSingle());
     if(error)throw error;return data;
@@ -2599,23 +2620,33 @@ async function f3GuardarMaestroCanonico(op,tabla,row){
     // Lo eliminado en cualquier equipo prevalece sobre una edición: editar nunca restaura.
     if(actual.deleted_at)return {id,superada:true,razon:'borrado_remoto'};
     if(!recuperada)return null;
-    const seq=Number(op.localSeq)||0;
+    const seq=Number(op.localSeq)||0;let propias=[];
     if(seq>0&&op.deviceId){
-      const posterior=(vig(await f3LeerOutbox())).find(o=>o.estado==='confirmado_v4'&&o.comercioId===op.comercioId&&o.deviceId===op.deviceId&&o.operationType===op.operationType&&String(o.entityId||'')===String(op.entityId||id)&&Number(o.localSeq)>seq);
-      if(posterior)return {id,superada:true,razon:'orden_local_confirmado',operationIdPosterior:posterior.operationId};
+      propias=(vig(await f3LeerOutbox())).filter(o=>o.estado==='confirmado_v4'&&o.comercioId===op.comercioId&&o.deviceId===op.deviceId&&o.operationType===op.operationType&&String(o.entityId||'')===String(op.entityId||id)&&Number(o.localSeq)>seq&&!(o.resultado&&o.resultado.superada));
+      const cubre=k=>propias.some(o=>!Array.isArray(o.campos)||o.campos.includes(k));
+      const faltan=campos&&Array.isArray(op.campos)?op.campos.filter(k=>!cubre(k)):[];
+      if(propias.length&&!faltan.length)return {id,superada:true,razon:'orden_local_confirmado',operationIdPosterior:propias[0].operationId};
+      if(propias.length)campos=faltan;
     }
     // Compatibilidad con las operaciones de REV111: no guardaban versión base.
     // Esta evidencia por fecha no demuestra orden entre relojes desfasados.
     const remota=Date.parse(actual.updated_at_device||actual.updated_at_server||''),fecha=Date.parse(row.updated_at_device||'');
     if(!Number.isFinite(remota)||!Number.isFinite(fecha))throw new Error('F3_MAESTRO_RECUPERACION_SIN_VERSION');
-    return remota>fecha?{id,superada:true,razon:'edicion_remota_posterior',fechaRemota:actual.updated_at_device||actual.updated_at_server}:null;
+    // Si lo último que tiene el servidor es una edición propia de otras columnas, ésta todavía corresponde.
+    atrasada=remota>fecha;
+    if(atrasada&&propias.some(o=>Date.parse((o.payload&&(o.payload.row||o.payload)||{}).updated_at_device||'')===remota))return null;
+    return atrasada?{id,superada:true,razon:'edicion_remota_posterior',fechaRemota:actual.updated_at_device||actual.updated_at_server}:null;
   };
   const actualizar=async actual=>{
     const yaSuperada=vig(await superada(actual));if(yaSuperada)return yaSuperada;
     // Estas identidades pertenecen a la fila del servidor, también al recuperar
     // payloads antiguos que llevaban el ID local v4:<uuid> como legacy_id.
     // deleted_at tampoco viaja: lo traen vacío las ediciones que ya estaban en la cola.
-    const cambios={...row};delete cambios.id;delete cambios.comercio_id;delete cambios.legacy_id;delete cambios.deleted_at;
+    let cambios={...row};delete cambios.id;delete cambios.comercio_id;delete cambios.legacy_id;delete cambios.deleted_at;
+    if(campos){
+      cambios=Object.fromEntries(Object.entries(cambios).filter(([k])=>campos.includes(k)));
+      cambios.updated_at_device=recuperada&&atrasada?actual.updated_at_device:row.updated_at_device;
+    }
     let q=sb.from(tabla).update(cambios).eq('comercio_id',cid).eq('id',id).is('deleted_at',null);
     if(recuperada)for(const campo of ['updated_at_device','updated_at_server'])q=actual[campo]==null?q.is(campo,null):q.eq(campo,actual[campo]);
     const {data,error}=vig(await q.select('id').maybeSingle());
@@ -2626,7 +2657,7 @@ async function f3GuardarMaestroCanonico(op,tabla,row){
       const ahora=vig(await buscar()),r=ahora&&vig(await superada(ahora));if(r)return r;
       throw new Error('F3_MAESTRO_ACTUALIZACION_NO_CONFIRMADA');
     }
-    return {id};
+    return {id,...(campos?{campos}:{})};
   };
   const actual=vig(await buscar());if(actual)return actualizar(actual);
   // Una fila descargada no se convierte en un alta si desapareció o dejó de
@@ -2652,6 +2683,7 @@ async function f3EnviarOperacion(op){
   if(t==='maestro_combo_upsert_v4'){
     if(!Array.isArray(p.items||[])||(p.items||[]).some(x=>String(x.comercio_id)!==String(cid)||String(x.combo_id)!==String(p.row.id)))throw new Error('F3_MAESTRO_IDENTIDAD_INVALIDA');
     const cabecera=vig(await f3GuardarMaestroCanonico(op,'combos',p.row));if(cabecera.superada)return cabecera;
+    if(cabecera.campos&&!cabecera.campos.includes('items'))return {id:p.row.id}; // los componentes no cambiaron
     const {error:e2}=vig(await sb.from('combo_items').delete().eq('comercio_id',cid).eq('combo_id',p.row.id));if(e2)throw e2;
     if((p.items||[]).length){const {error:e3}=vig(await sb.from('combo_items').insert(p.items));if(e3)throw e3;}
     return {id:p.row.id};
@@ -3583,7 +3615,8 @@ function marcarCambiosSync(){
   db=migrarFormaDb(db);
   const prev=snapshotLocal?migrarFormaDb(snapshotLocal):VACIA();
   const ahora=new Date().toISOString();
-  const cambios={fecha:ahora,puts:[],deletes:[],configChanged:false,configKeys:[],hayCambios:false,operationId:null,localSeq:0};
+  // previos no se guarda: sólo sirve para saber qué columnas cambió cada edición.
+  const cambios={fecha:ahora,puts:[],deletes:[],previos:new Map(),configChanged:false,configKeys:[],hayCambios:false,operationId:null,localSeq:0};
   SYNC_COLECCIONES.forEach(k=>{
     const ant=new Map((prev[k]||[]).map(x=>[x.id,x]));
     const act=new Map((db[k]||[]).map(x=>[x.id,x]));
@@ -3592,6 +3625,7 @@ function marcarCambiosSync(){
       if(!a || !igualesEntidad(k,a,x)){
         x._syncAt=ahora;
         cambios.puts.push({coleccion:k,valor:clonarLocal(x)}); cambios.hayCambios=true;
+        if(a) cambios.previos.set(k+':'+x.id,a);
       } else if(!x._syncAt&&a._syncAt) x._syncAt=a._syncAt;
     });
     (prev[k]||[]).forEach(x=>{
@@ -5099,10 +5133,33 @@ function agregarAlTicket(p,cant=1,presentacion=null){
   mostrarFeedbackProducto();
 }
 // Un editor puede quedar abierto mientras otro equipo cambia o elimina el registro: se guarda sobre el actual.
-function registroVigente(coleccion,x){
+function registroVigente(coleccion,x,detalle=' No se guardaron los cambios.'){
   const actual=db[coleccion].find(y=>y.id===x.id)||null;
-  if(!actual)aviso('Fue eliminado desde otro equipo. No se guardaron los cambios.','bad');
+  if(!actual)aviso('Fue eliminado desde otro equipo.'+detalle,'bad');
   return actual;
+}
+// Al guardar se aplica sólo lo que la persona cambió desde que abrió el editor: lo demás pudo cambiarlo otro equipo.
+// Si los dos cambiaron el mismo dato, muestra ambos valores y espera la decisión (devuelve null).
+// grupos: campos que se deciden juntos porque dependen entre sí.
+function cambiosDelEditor(ov,boton,{base,vigente,datos,grupos,textos}){
+  const igual=(a,b)=>JSON.stringify(a)===JSON.stringify(b),cambios={},choques=[];
+  for(const grupo of grupos){
+    if(grupo.every(k=>igual(datos[k],base[k])))continue;
+    if(grupo.some(k=>!igual(vigente[k],base[k]))&&grupo.some(k=>!igual(vigente[k],datos[k])))choques.push(...grupo);
+    grupo.forEach(k=>cambios[k]=datos[k]);
+  }
+  $('.editor-conflicto',ov)?.remove();
+  if(!choques.length)return cambios;
+  const firma=JSON.stringify(choques.map(k=>[k,vigente[k],datos[k]])),decision=ov._decisionConflicto;
+  if(decision&&decision.firma===firma){if(!decision.mio)choques.forEach(k=>delete cambios[k]);return cambios;}
+  const caja=document.createElement('div');caja.className='ux-banner warn editor-conflicto';caja.style.marginBottom='16px';caja.setAttribute('role','alert');
+  const ver=(k,v)=>{const s=textos[k][1]?textos[k][1](v):v;return esc(s===''||s==null?'vacío':s);};
+  caja.innerHTML=`<div style="flex:1"><b>Otro equipo cambió lo mismo mientras editabas</b>
+    <ul style="margin:8px 0;padding-left:18px">${choques.filter(k=>!igual(vigente[k],datos[k])).map(k=>`<li>${esc(textos[k][0])}: en el otro equipo <b>${ver(k,vigente[k])}</b>, en tu pantalla <b>${ver(k,datos[k])}</b></li>`).join('')}</ul>
+    <div class="row"><button type="button" class="btn ghost sm" data-conflicto="otro">Dejar lo del otro equipo</button><button type="button" class="btn sm" data-conflicto="mio">Guardar lo mío</button></div></div>`;
+  $$('[data-conflicto]',caja).forEach(b=>b.onclick=()=>{ov._decisionConflicto={firma,mio:b.dataset.conflicto==='mio'};boton.click();});
+  $('.mod-b',ov).prepend(caja);caja.scrollIntoView({block:'nearest'});$('[data-conflicto]',caja).focus();
+  return null;
 }
 function comboStockDisponible(combo){
   const cantidades=new Map();
@@ -6426,7 +6483,7 @@ function numeroEditorProducto(raw,decimales){
   return Math.round(valor*10**decimales)/10**decimales===valor?valor:NaN;
 }
 function formProducto(id,pre={},luego){
-  const p=id?prod(id):null;
+  const p=id?prod(id):null,base=p?deepCopy(p):null;
   const v=p||{ean:pre.ean||'',nombre:'',rubro:'',proveedor:'',costo:'',precio:'',stock:0,stockMin:3,stockDeseado:'',unidad:'unidad',origenId:'',porAtado:20,vence:''};
   const fotoEditor=f6FotoProductoUrl(v);
   const tipo0 = v.unidad==='kg' ? 'kg' : (v.origenId ? 'suelto' : 'unidad');
@@ -6734,8 +6791,38 @@ function formProducto(id,pre={},luego){
         cerrarModal();confirmar('Eliminar producto',
         `Vas a borrar <b>${esc(p.nombre)}</b>. El historial de movimientos queda, pero el producto sale del listado y del buscador.`
         +(hijos.length?`<br><br><b style="color:var(--ambar)">Ojo:</b> ${hijos.map(h=>esc(h.nombre)).join(', ')} ${hijos.length===1?'sale':'salen'} de este atado y ${hijos.length===1?'va a quedar':'van a quedar'} sin origen.`:''),
-        async ()=>{await borrarFotoProducto(p);db.productos=db.productos.filter(x=>x.id!==p.id);guardar();borrarBorrador();render();aviso('Producto eliminado');},'Eliminar');};
-      let pendiente=null;
+        async ()=>{
+          // Mientras se confirmaba pudo llegar un combo que lo usa, o su eliminación.
+          if(!registroVigente('productos',p,'')){borrarBorrador();render();return;}
+          if((db.combos||[]).some(c=>(c.items||[]).some(it=>it.prodId===p.id))){aviso('Este producto ahora integra un combo. Editá ese combo antes de eliminarlo.','bad');return;}
+          await borrarFotoProducto(p);db.productos=db.productos.filter(x=>x.id!==p.id);guardar();borrarBorrador();render();aviso('Producto eliminado');},'Eliminar');};
+      let pendiente=null,fotoSubida=null;
+      // Los mismos datos que arma el formulario, a partir de un registro guardado.
+      const comoFormulario=x=>{
+        const stock=n=>{const s=formatoValor(n,formatoStock);return (x.unidad==='kg'?numeroEditorProducto(s,3):num(s))??0;};
+        return {ean:String(x.ean||'').trim(),nombre:String(x.nombre||'').trim(),rubro:resolverRubroProducto(x.rubro),proveedor:String(x.proveedor||'').trim(),
+          costo:numeroEditorProducto(formatoValor(x.costo),4)??0,precio:evaluarPrecioProducto(formatoValor(x.precio),true).precio,
+          preciosPorPeso:x.unidad==='kg'?(x.preciosPorPeso||[]).map(y=>({nombre:nombrePresentacionPeso(x,y).trim(),gramos:Number(y.gramos),precio:Number(y.precio),costoEnvase:Number(y.costoEnvase)||0})).sort((a,b)=>a.gramos-b.gramos):[],
+          stockMin:stock(x.stockMin),stockDeseado:stock(x.stockDeseado),unidad:x.unidad==='kg'?'kg':'unidad',origenId:x.origenId||'',
+          porAtado:x.origenId?Math.max(1,Math.floor(Number(x.porAtado))||20):0,vence:x.vence||''};
+      };
+      const edicionProducto=datos=>{
+        const vigente=registroVigente('productos',p);if(!vigente){borrarBorrador();return null;}
+        const antes=comoFormulario(base),ahora=comoFormulario(vigente),forma=['unidad','origenId'],venta=['unidad','origenId','porAtado','preciosPorPeso','costo','precio'];
+        const mio={...datos};
+        // El costo de un suelto sale del atado: no es algo que haya escrito la persona.
+        if(mio.origenId&&mio.origenId===antes.origenId)mio.costo=antes.costo;
+        const cambiaForma=forma.some(k=>mio[k]!==antes[k]||ahora[k]!==antes[k]);
+        const cambios=cambiosDelEditor(ov,botonGuardar,{base:antes,vigente:ahora,datos:mio,
+          grupos:[...['ean','nombre','rubro','proveedor','stockMin','stockDeseado','vence'].map(k=>[k]),...(cambiaForma?[venta]:venta.map(k=>[k]))],
+          textos:{ean:['Código'],nombre:['Nombre'],rubro:['Rubro'],proveedor:['Proveedor'],stockMin:['Stock mínimo'],stockDeseado:['Stock deseado'],vence:['Vencimiento',x=>x.split('-').reverse().join('/')],
+            unidad:['Se vende',x=>x==='kg'?'por peso':'por unidad'],origenId:['Sale de',x=>x?(prod(x)||{}).nombre||'otro producto':''],porAtado:['Unidades por atado'],costo:['Costo',$m],precio:['Precio',$m],
+            preciosPorPeso:['Tamaños',x=>x.map(y=>`${y.nombre} ${$m(y.precio)}`).join(', ')]}});
+        if(!cambios)return null;
+        const final={...ahora,...cambios},atado=final.origenId?prod(final.origenId):null;
+        if(atado){const costo=Math.round((Number(atado.costo)||0)/final.porAtado*10000)/10000;if(costo!==ahora.costo)cambios.costo=costo;else delete cambios.costo;}
+        return {vigente,cambios};
+      };
       const bloqueoGuardado=(activo)=>{
         ov.productoGuardando=activo;
         $('.mod-b',ov).inert=activo;
@@ -6835,21 +6922,28 @@ function formProducto(id,pre={},luego){
           unidad: su?'unidad':tipo, origenId, porAtado:upa, vence:$('#f_vence',ov).value||''};
         const fotoFile=$('#f_foto',ov).files&&$('#f_foto',ov).files[0];
         if(fotoFile&&sb&&sesion&&!enLinea){aviso('Para subir una foto necesitás conexión. Guardá el producto sin foto o volvé a intentarlo cuando vuelva internet.','bad');return;}
-        const vigente=p?registroVigente('productos',p):null;
-        if(p&&!vigente){borrarBorrador();return;}
-        const anterior=p?deepCopy(vigente):null;
+        let edicion=p?edicionProducto(datos):null;
+        if(p&&!edicion)return;
         bloqueoGuardado(true);informarGuardado('Guardando…');
-        let creado, esNuevo=!p;
-        if(p){ Object.assign(vigente,datos); creado=vigente; }
+        let creado, esNuevo=!p, anterior=null;
+        if(p){
+          // La foto va primero: mientras sube puede llegar otro cambio del mismo producto.
+          try{
+            if(fotoFile){if(!fotoSubida||fotoSubida.archivo!==fotoFile)fotoSubida={archivo:fotoFile,datos:await subirFotoProducto(fotoFile,p.id)};}
+            else if(quitarFoto)await borrarFotoProducto(edicion.vigente);
+          }catch(e){bloqueoGuardado(false);informarGuardado('');aviso('No pude guardar la foto: '+(e.message||e),'bad');return;}
+          if(fotoFile||quitarFoto){edicion=edicionProducto(datos);if(!edicion){bloqueoGuardado(false);informarGuardado('');return;}}
+          creado=edicion.vigente;anterior=deepCopy(creado);
+          Object.assign(creado,edicion.cambios,fotoFile?fotoSubida.datos:{});
+          if(!fotoFile&&quitarFoto){delete creado.foto;delete creado.fotoPath;}
+        }
         else{ creado={id:uid(),stock:stockNuevo,...datos};
               db.productos.push(creado);
               if(creado.stock) movimiento(creado.id,'ingreso',creado.stock,'Stock inicial'); }
         try{
-          if(fotoFile){Object.assign(creado,await subirFotoProducto(fotoFile,creado.id));}
-          else if(quitarFoto){await borrarFotoProducto(creado);delete creado.foto;delete creado.fotoPath;}
+          if(esNuevo&&fotoFile){Object.assign(creado,await subirFotoProducto(fotoFile,creado.id));}
         }catch(e){
-          if(esNuevo){db.productos=db.productos.filter(x=>x.id!==creado.id);db.movs=db.movs.filter(x=>x.prodId!==creado.id);}
-          else{Object.keys(creado).forEach(k=>delete creado[k]);Object.assign(creado,anterior);}
+          db.productos=db.productos.filter(x=>x.id!==creado.id);db.movs=db.movs.filter(x=>x.prodId!==creado.id);
           bloqueoGuardado(false);informarGuardado('');
           aviso('No pude guardar la foto: '+(e.message||e),'bad');return;
         }
@@ -7605,6 +7699,7 @@ function pintarPromociones(){
 }
 function formPromocion(id){
   const pr=id?(db.promociones||[]).find(x=>x.id===id):null;
+  const basePromo=pr?deepCopy(pr):null;
   const v=pr?{...pr}:{tipo:'producto',objetivoId:'',porcentaje:'',modalidad:'',desde:'',hasta:'',activa:true};
   const reglaInicial=reglaPromoCantidad(v.modalidad);
   modal({titulo:pr?'Editar promoción':'Nueva promoción',
@@ -7713,7 +7808,17 @@ function formPromocion(id){
         const objetivo=tipo==='producto'?(prod(obj)||{}).nombre:tipo==='pago'?(FORMAS[obj]||obj):obj;
         const modalidad=regla?regla.texto:'';
         const datos={nombre:`${modalidad||pct+'%'} en ${objetivo}`,tipo,objetivoId:obj,modalidad,porcentaje:modoCantidad?0:pct,desde,hasta,activa:v.activa!==false};
-        if(pr){const vigente=registroVigente('promociones',pr);if(!vigente)return;Object.assign(vigente,datos);}
+        if(pr){
+          const vigente=registroVigente('promociones',pr);if(!vigente)return;
+          const regla1=x=>x.tipo==='producto'?reglaPromoCantidad(x.modalidad):null;
+          const comoFormulario=x=>({tipo:x.tipo,objetivoId:x.tipo==='pago'?formaKey(x.objetivoId):x.objetivoId||'',modalidad:regla1(x)?.texto||'',porcentaje:regla1(x)?0:Number(x.porcentaje)||0,desde:x.desde||'',hasta:x.hasta||''});
+          const beneficio=['tipo','objetivoId','modalidad','porcentaje'];
+          const cambios=cambiosDelEditor(ov,$('#okPromo',ov),{base:comoFormulario(basePromo),vigente:comoFormulario(vigente),datos,grupos:[beneficio,['desde','hasta']],
+            textos:{tipo:['Aplica a',x=>({producto:'un producto',categoria:'un rubro',pago:'un medio de pago'})[x]],objetivoId:['Alcance',x=>(prod(x)||{}).nombre||FORMAS[x]||x],modalidad:['Llevá y pagá'],porcentaje:['Descuento',x=>x?x+'%':''],desde:['Desde',x=>x.split('-').reverse().join('/')],hasta:['Hasta',x=>x.split('-').reverse().join('/')]}});
+          if(!cambios)return;
+          if('tipo' in cambios)cambios.nombre=datos.nombre;
+          Object.assign(vigente,cambios);
+        }
         else db.promociones.push({id:uid(),creada:new Date().toISOString(),...datos});
         guardar(); cerrarModal(); pintarPromociones(); pintarNav();
         aviso(pr?'Promoción actualizada':'Promoción creada','ok');
@@ -7738,6 +7843,7 @@ function pintarCombos(){
 let comboItems=[];
 function formCombo(id){
   const combo=id?db.combos.find(x=>x.id===id):null;
+  const baseCombo=combo?deepCopy(combo):null;
   comboItems=combo?(combo.items||[]).map(it=>({...it})):[];
   let ocupado=false,tarea=null;
   modal({titulo:combo?'Editar combo':'Nuevo combo',ancho:true,
@@ -7764,6 +7870,15 @@ function formCombo(id){
         if(!tarea&&(!nom||comboItems.length<2||!precio.ok))return;
         if(!tarea&&precio.precio>sumaComponentes(comboItems)+0.009&&!$('#confirmarPrecioCombo',ov).checked)return;
         if(!tarea&&comboItems.some(it=>!prod(it.prodId)||productoArchivadoRev31(prod(it.prodId)))){error.hidden=false;error.textContent='Hay un producto que ya no está disponible. Quitalo del combo antes de guardar.';return;}
+        let cambios=null;
+        const enBase=combo&&!tarea?db.combos.find(x=>x.id===combo.id):null;
+        if(enBase){
+          const comoFormulario=x=>({nombre:String(x.nombre||'').trim(),precio:Number(x.precio)||0,items:(x.items||[]).map(it=>({prodId:it.prodId,cant:Number(it.cant)||1}))});
+          // El precio se fija mirando los productos que incluye: se deciden juntos.
+          cambios=cambiosDelEditor(ov,boton,{base:comoFormulario(baseCombo),vigente:comoFormulario(enBase),datos:comoFormulario({nombre:nom,precio:precio.precio,items:comboItems}),grupos:[['nombre'],['precio','items']],
+            textos:{nombre:['Nombre'],precio:['Precio',$m],items:['Incluye',x=>x.map(it=>`${it.cant}× ${(prod(it.prodId)||{}).nombre||'(producto eliminado)'}`).join(' + ')]}});
+          if(!cambios)return;
+        }
         ocupado=true;error.hidden=true;bloquear();boton.textContent='Guardando…';ov.tabIndex=-1;ov.focus();
         let creado=null,anterior=null;
         try{
@@ -7771,7 +7886,7 @@ function formCombo(id){
           else{
             const actual=combo?db.combos.find(x=>x.id===combo.id):null;
             if(combo&&!actual)throw new Error('COMBO_NO_DISPONIBLE');
-            if(actual){anterior=deepCopy(actual);Object.assign(actual,{nombre:nom,items:comboItems.map(it=>({...it})),precio:precio.precio});}
+            if(actual){anterior=deepCopy(actual);Object.assign(actual,cambios);}
             else{creado={id:uid(),nombre:nom,items:comboItems.map(it=>({...it})),precio:precio.precio,activo:true};db.combos.push(creado);}
             tarea=guardar();await tarea;
           }
@@ -10764,9 +10879,16 @@ function tablaClientes(q){
   $$('[data-fiar]',c).forEach(b=>b.onclick=()=>{cerrarAcciones();abrirVentaFiadaPara(b.dataset.fiar);});
   $$('[data-rec]',c).forEach(b=>b.onclick=()=>{cerrarAcciones();formRecargo(b.dataset.rec);});
 }
+// La deuda puede llegar de otro equipo mientras el editor o la confirmación están abiertos.
+function clientePuedeEliminarse(id){
+  const c=cli(id);
+  if(!c){aviso('Ese cliente ya no está en la libreta: lo eliminó otro equipo.','bad');return false;}
+  if(Number(c.saldo)>0.009){aviso(`No podés eliminar a ${c.nombre}: debe ${$m(c.saldo)}.`,'bad');return false;}
+  return true;
+}
 function formCliente(id,luego){
   if(fiadoHayCorreccionPendiente()){aviso('Recuperá la corrección de cobro pendiente antes de modificar clientes.','bad');return;}
-  const c=id?cli(id):null;
+  const c=id?cli(id):null,baseCliente=c?deepCopy(c):null;
   modal({titulo:c?'Editar cliente':'Nuevo cliente',
     cuerpo:`
       <label class="f" for="c_nom">Nombre</label>
@@ -10779,15 +10901,21 @@ function formCliente(id,luego){
       $('#c_nom',ov).focus();
       const d=$('#delC',ov);
       if(d) d.onclick=()=>{
-        if(Number(c.saldo)>0.009){aviso('No podés borrar un cliente que debe plata','bad');return;}
+        if(!clientePuedeEliminarse(c.id))return;
         cerrarModal();confirmar('Eliminar cliente',`Vas a borrar a <b>${esc(c.nombre)}</b> de la libreta.`,
-          ()=>{db.clientes=db.clientes.filter(x=>x.id!==c.id);guardar();render();aviso('Cliente eliminado');},'Eliminar');
+          ()=>{if(!clientePuedeEliminarse(c.id)){render();return;}db.clientes=db.clientes.filter(x=>x.id!==c.id);guardar();render();aviso('Cliente eliminado');},'Eliminar');
       };
       $('#okC',ov).onclick=()=>{
         const n=$('#c_nom',ov).value.trim();
         if(!n){aviso('Falta el nombre','bad');return;}
         let cc;
-        if(c){cc=registroVigente('clientes',c);if(!cc)return;cc.nombre=n;cc.tel=$('#c_tel',ov).value.trim();}
+        if(c){
+          cc=registroVigente('clientes',c);if(!cc)return;
+          const comoFormulario=x=>({nombre:String(x.nombre||'').trim(),tel:String(x.tel||'').trim()});
+          const cambios=cambiosDelEditor(ov,$('#okC',ov),{base:comoFormulario(baseCliente),vigente:comoFormulario(cc),datos:{nombre:n,tel:$('#c_tel',ov).value.trim()},grupos:[['nombre'],['tel']],textos:{nombre:['Nombre'],tel:['Teléfono']}});
+          if(!cambios)return;
+          Object.assign(cc,cambios);
+        }
         else{cc={id:uid(),nombre:n,tel:$('#c_tel',ov).value.trim(),saldo:0,alta:new Date().toISOString()};db.clientes.push(cc);}
         guardar();cerrarModal();
         if(vista==='fiado') render(); else pintarNav();
@@ -16286,6 +16414,12 @@ async function f34ActualSpecial(spec){
   return null;
 }
 async function f34FetchActual(spec){if(spec.kind==='master_upsert'||spec.kind==='master_delete')return f34ActualMaster(spec);if(spec.kind==='config')return f34ActualConfig();if(spec.kind==='venta')return f34ActualVenta(spec);if(['pago','ajuste','egreso','movimiento'].includes(spec.kind))return f34ActualSimple(spec);if(spec.kind==='cierre')return f34ActualCierre(spec);if(['anulacion','reversion_egreso'].includes(spec.kind))return f34ActualSpecial(spec);return null;}
+// Las columnas que la edición no tocó pueden tener otro valor en el servidor y no son una divergencia.
+function f34SoloCampos(campos,x){
+  if(!Array.isArray(campos)||!x)return x;
+  const nombre={alta_at_device:'alta_at',origen_id:'origen_legacy_id',producto_id:'producto_legacy_id'},ver=new Set(['legacy_id',...campos.map(k=>nombre[k]||k)]);
+  return Object.fromEntries(Object.entries(x).filter(([k])=>ver.has(k)));
+}
 async function f34Hash(text){text=String(text);if(globalThis.crypto&&crypto.subtle&&typeof TextEncoder!=='undefined'){const b=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text));return [...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('');}let h=2166136261;for(let i=0;i<text.length;i++){h^=text.charCodeAt(i);h=Math.imul(h,16777619);}return `fnv1a32:${(h>>>0).toString(16).padStart(8,'0')}`;}
 async function f34ReportTelemetry(op,f34){if(!(sb&&f3Estado&&f3Estado.comercioId))return false;const payload={operation_id:op.operationId,operation_type:op.operationType,local_seq:f34Num(op.localSeq),device_id:op.deviceId||f3Estado.deviceUuid||null,entity_id:f34.entityId||op.entityId||(op.payload&&op.payload.id)||null,estado:f34.estado,expected_hash:f34.expectedHash||null,actual_hash:f34.actualHash||null,diferencias:(f34.diferencias||[]).map(d=>d.path).slice(0,40),verified_at_device:f34.verifiedAt||new Date().toISOString(),f34_version:F34_VERSION};const r=await sb.rpc('registrar_verificacion_shadow_v4',{p_comercio_id:f3Estado.comercioId,p_payload:payload});if(r&&r.error)throw new Error(`F34_TELEMETRIA:${r.error.message||r.error.code||r.error}`);return true;}
 async function f34Marcar(op,data,{telemetry=true}={}){const vig=f3Guardia();const n=f34Clone(op);n.f34={...(n.f34||{}),...data,version:F34_VERSION};vig(await f34SaveOp(n));const st=f34State();st.stats.comparadas=f34Num(st.stats.comparadas)+1;if(data.estado===F34_OK)st.stats.coinciden=f34Num(st.stats.coinciden)+1;else if(data.estado===F34_BAD)st.stats.divergencias=f34Num(st.stats.divergencias)+1;else if(data.estado===F34_NC)st.stats.noComparables=f34Num(st.stats.noComparables)+1;else st.stats.errores=f34Num(st.stats.errores)+1;vig(await f34PersistState());if(telemetry)try{vig(await f34ReportTelemetry(n,n.f34));n.f34.telemetryAt=new Date().toISOString();n.f34.telemetryError=null;vig(await f34SaveOp(n));}catch(e){vig();n.f34.telemetryError=String(e&&e.message||e);vig(await f34SaveOp(n));}return n;}
@@ -16308,7 +16442,7 @@ async function f34CompararOperacion(op,{rows=null,force=false}={}){
   const v3=rows.find(x=>x&&x.operationType==='v3_change_set'&&f34Num(x.localSeq)===f34Num(op.localSeq));
   if(!v3)return vig(await f34Marcar(op,{estado:F34_ERROR,razon:'F34_V3_CHANGE_SET_NO_ENCONTRADO',verifiedAt:new Date().toISOString(),diferencias:[]}));
   const spec=f34ExpectedFromV3(op,v3);if(!spec.ok)return vig(await f34Marcar(op,{estado:spec.estado||F34_ERROR,razon:spec.razon,verifiedAt:new Date().toISOString(),v3Estado:v3.estado,diferencias:[]}));
-  try{const actual=vig(await f34FetchActual(spec));if(actual==null)return vig(await f34Marcar(op,{estado:F34_ERROR,razon:'F34_CANONICO_NO_ENCONTRADO',verifiedAt:new Date().toISOString(),v3Estado:v3.estado,diferencias:[]}));const cmp=f34Result(spec.expected,actual),es= f34StableString(spec.expected),as=f34StableString(actual);const expectedHash=vig(await f34Hash(es)),actualHash=vig(await f34Hash(as));return vig(await f34Marcar(op,{estado:cmp.estado,razon:cmp.estado===F34_OK?null:'F34_DIVERGENCIA_SEMANTICA',verifiedAt:new Date().toISOString(),v3Estado:v3.estado,expectedHash,actualHash,diferencias:cmp.diferencias.slice(0,40),kind:spec.kind,entityId:spec.id||null}));}
+  try{const completo=vig(await f34FetchActual(spec)),actual=f34SoloCampos(op.campos,completo);if(Array.isArray(op.campos))spec.expected=f34SoloCampos(op.campos,spec.expected);if(actual==null)return vig(await f34Marcar(op,{estado:F34_ERROR,razon:'F34_CANONICO_NO_ENCONTRADO',verifiedAt:new Date().toISOString(),v3Estado:v3.estado,diferencias:[]}));const cmp=f34Result(spec.expected,actual),es= f34StableString(spec.expected),as=f34StableString(actual);const expectedHash=vig(await f34Hash(es)),actualHash=vig(await f34Hash(as));return vig(await f34Marcar(op,{estado:cmp.estado,razon:cmp.estado===F34_OK?null:'F34_DIVERGENCIA_SEMANTICA',verifiedAt:new Date().toISOString(),v3Estado:v3.estado,expectedHash,actualHash,diferencias:cmp.diferencias.slice(0,40),kind:spec.kind,entityId:spec.id||null}));}
   catch(e){vig();return vig(await f34Marcar(op,{estado:F34_ERROR,razon:'F34_COMPARADOR_ERROR',error:String(e&&e.message||e),verifiedAt:new Date().toISOString(),v3Estado:v3.estado,diferencias:[]}));}
 }
 async function f34Escanear({forceErrors=false,limit=50}={}){const vig=f3Guardia();if(f34Escaneando)return {skip:true};f34Escaneando=true;try{const rows=vig(await f34RowsOutbox()),base=f34Num(f34State().baselineLocalSeq,0);let n=0;for(const op of rows.filter(x=>x&&F34_V4_TYPES.has(x.operationType)&&x.estado==='confirmado_v4'&&f34Num(x.localSeq)>base)){if(n>=limit)break;if(op.f34&&op.f34.estado&&!(forceErrors&&op.f34.estado===F34_ERROR))continue;vig(await f34CompararOperacion(op,{rows,force:forceErrors}));n++;}const st=f34State();st.lastScanAt=new Date().toISOString();st.lastError=null;vig(await f34PersistState());if(typeof f34UIActualizar==='function')f34UIActualizar();return {procesadas:n};}catch(e){vig();f34State().lastError=String(e&&e.message||e);vig(await f34PersistState().catch(()=>{}));throw e;}finally{if(vig.mismaSesion())f34Escaneando=false;}}

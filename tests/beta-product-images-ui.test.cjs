@@ -218,7 +218,7 @@ test('el editor encierra la foto existente sin superponer los campos siguientes'
   const context = loadUi(source, `
     const producto={id:'p1',nombre:'Coca Cola',fotoPath:'comercio/p1.jpg',ean:'779',rubro:'Bebidas',proveedor:'',costo:1,precio:2,stock:0,stockMin:1,stockDeseado:2,unidad:'unidad',origenId:'',porAtado:0,vence:''};
     const db={productos:[producto],config:{diasAvisoVence:7}};
-    const prod=()=>producto, esSuelto=()=>false, rubros=()=>['Bebidas'];
+    const deepCopy=x=>JSON.parse(JSON.stringify(x)), prod=()=>producto, esSuelto=()=>false, rubros=()=>['Bebidas'];
     const opcionesRubroProducto=()=>['Bebidas'], proveedores=()=>[], num=n=>Number(n)||0;
     const normalizarBusqueda=value=>String(value||'').toLowerCase();
     const atadoDe=()=>null, porAtado=()=>0, fFecha=()=>'', ic=()=>'';

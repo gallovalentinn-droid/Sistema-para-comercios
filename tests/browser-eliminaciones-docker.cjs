@@ -5,7 +5,7 @@
 //   MC_ENTORNO=<.../entorno-local> MC_WEB_PORT=55395 node tests/browser-eliminaciones-docker.cjs
 // MC_SOLO=sin_red,carrera,… corre sólo esas partes.
 const fs=require('node:fs'),path=require('node:path');
-const {chromium,ENTORNO,URL_APP,LOCAL,UNO,sql,comercios,ingresar,listo,turno,vaciarCola}=require('./browser-aislamiento-comercios-docker.cjs');
+const {chromium,ENTORNO,URL_APP,LOCAL,UNO,sql,comercios,ingresar,listo,turno,vaciarCola,DOS}=require('./browser-aislamiento-comercios-docker.cjs');
 const SOLO=(process.env.MC_SOLO||'').split(',').filter(Boolean),activo=n=>!SOLO.length||SOLO.includes(n);
 const TIPOS=['productos','clientes','combos','promociones'];
 // Nombre visible de cada registro: las promociones no tienen nombre, se reconocen por el rubro al que apuntan.
@@ -153,8 +153,10 @@ const DATO={productos:'precio',clientes:'telefono',combos:'precio',promociones:'
       for(const tipo of ['productos','clientes']){
         const m=await preparar(tipo,'editor');await abrir(tipo,m);await eliminar(b,tipo,m);await unaVez(b);await recibir(a,tipo,m,false);const av=await guardarEn(tipo,25);await unaVez(a);await recibir(b,tipo,m,false);const e=await estado(a,b,tipo,m);
         ver(bien(e)&&av.some(x=>/eliminado desde otro equipo/.test(x))&&!av.some(x=>/actualizado/.test(x)),`editor: ${tipo} eliminado con el editor abierto → ${txt(e)}; avisos: ${av.join(' / ')||'ninguno'}`);
-        const m2=await preparar(tipo,'editor cambio');await abrir(tipo,m2);await editar(b,tipo,m2,70);await unaVez(b);await bajar(a,({tipo,m,c})=>Number(db[tipo].find(y=>y.nombre===m)?.[c])===70,{tipo,m:m2,c:tipo==='productos'?'precio':'tel'});const av2=await guardarEn(tipo,25);await unaVez(a);
-        ver(Number(fila(tipo,m2,DATO[tipo]))===25,`editor: ${tipo} cambiado por el otro equipo con el editor abierto: lo que se guarda llega (servidor ${fila(tipo,m2,DATO[tipo])}; avisos: ${av2.join(' / ')})`);
+        const m2=await preparar(tipo,'editor cambio');await abrir(tipo,m2);await editar(b,tipo,m2,70);await unaVez(b);await bajar(a,({tipo,m,c})=>Number(db[tipo].find(y=>y.nombre===m)?.[c])===70,{tipo,m:m2,c:tipo==='productos'?'precio':'tel'});const av2=await guardarEn(tipo,25);
+          // Los dos cambiaron el mismo dato: desde r2 la app muestra los dos valores y espera la decisión.
+          const aviso=await a.page.evaluate(()=>document.querySelector('.editor-conflicto')?.innerText.replace(/\s+/g,' ')||'');if(aviso)await a.page.click('[data-conflicto=mio]');await a.page.waitForTimeout(700);await unaVez(a);
+        ver(Number(fila(tipo,m2,DATO[tipo]))===25&&/70/.test(aviso)&&/25/.test(aviso),`editor: ${tipo} cambiado por el otro equipo con el editor abierto: muestra los dos valores y guarda lo elegido (servidor ${fila(tipo,m2,DATO[tipo])}; aviso: ${aviso||'ninguno'})`);
       }
       await a.page.evaluate(()=>document.querySelectorAll('.ov').forEach(o=>o.remove()));
     }
@@ -167,6 +169,71 @@ const DATO={productos:'precio',clientes:'telefono',combos:'precio',promociones:'
       for(const x of [a,b])await reabrir(x);
       const marcas=[];for(const x of [a,b])marcas.push(await x.page.evaluate(({tipo,m})=>{const r=db[tipo].find(y=>y.nombre===m);return r?(db._tombstones[tipo]||{})[r.id]?'con marca':'bien':'falta';},{tipo,m}));
       ver(vivo(tipo,m)==='t'&&marcas.every(x=>x==='bien'),`restaurar: ${tipo} reactivado en el servidor vuelve y se queda → equipo uno ${marcas[0]}, equipo dos ${marcas[1]}`);
+    }
+
+    // 5f. Los dos equipos cambian datos distintos del mismo registro: se conservan los dos, en el servidor y en cada equipo.
+    const CRUCE={
+      productos:{uno:"o.nombre+=' B'",editor:['#f_nom',m=>m+' B','#guardarP'],dos:'o.precio=250;o.costo=150',leer:"[o.nombre.slice(-1),o.precio,o.costo].join('|')",sql:"right(nombre,1)||'|'||precio::float||'|'||costo::float",bien:'B|250|150'},
+      clientes:{uno:"o.nombre+=' B'",editor:['#c_nom',m=>m+' B','#okC'],dos:"o.tel='777'",leer:"[o.nombre.slice(-1),o.tel].join('|')",sql:"right(nombre,1)||'|'||telefono",bien:'B|777'},
+      combos:{uno:'o.activo=false',dos:'o.precio=70;o.items[0].cant=3',leer:"[o.activo!==false,o.precio,o.items[0].cant].join('|')",sql:"activo||'|'||precio::float||'|'||(select sum(cantidad)::float from combo_items i where i.combo_id=combos.id)",bien:'false|70|3'},
+      promociones:{uno:"o.hasta='2027-01-31'",dos:'o.porcentaje=40',leer:"[o.porcentaje,o.hasta].join('|')",sql:"porcentaje::float||'|'||hasta",bien:'40|2027-01-31'}};
+    const cambiar=(x,tipo,m,js)=>x.page.evaluate(async({tipo,m,c,js})=>{const o=db[tipo].find(y=>y[c]===m||y[c]===m+' B');new Function('o',js)(o);await guardar();},{tipo,m,c:LOCALES[tipo],js});
+    const leerDe=(x,tipo,m)=>x.page.evaluate(({tipo,m,c,js})=>{const o=db[tipo].find(y=>y[c]===m||y[c]===m+' B');return o?String(new Function('o','return '+js)(o)):'falta';},{tipo,m,c:LOCALES[tipo],js:CRUCE[tipo].leer});
+    const comoQuedo=async(tipo,m)=>{const z=CRUCE[tipo],esp=({tipo,m,c,js,bien})=>{const o=db[tipo].find(y=>y[c]===m||y[c]===m+' B');return !!o&&String(new Function('o','return '+js)(o))===bien;},arg={tipo,m,c:LOCALES[tipo],js:z.leer,bien:z.bien};
+      await bajar(a,esp,arg,12000);await bajar(b,esp,arg,12000);const v=[sql(`select ${z.sql} from ${tipo} where comercio_id='${UNO.id}' and ${CAMPO[tipo]} in ('${m}','${m} B')`),await leerDe(a,tipo,m),await leerDe(b,tipo,m)];
+      await reabrir(a);await reabrir(b);v.push(await leerDe(a,tipo,m),await leerDe(b,tipo,m));return {ok:v.every(x=>x===z.bien),v:v.join(' · ')};};
+    if(activo('campos'))for(const tipo of TIPOS){
+      const z=CRUCE[tipo],m=await preparar(tipo,'campos');await red(a,false);await cambiar(a,tipo,m,z.uno);await cambiar(b,tipo,m,z.dos);await unaVez(b);await red(a,true);const q=await unaVez(a),e=await comoQuedo(tipo,m);
+      ver(e.ok&&!q.length,`campos: ${tipo}, cada equipo cambia algo distinto y uno sin conexión → servidor, uno, dos y reiniciados: ${e.v}${q.length?' → '+q.join(' | '):''}`);
+    }
+    if(activo('campos'))for(const tipo of ['productos','clientes']){
+      const z=CRUCE[tipo],m=await preparar(tipo,'abierto'),[sel,valor,boton]=z.editor;
+      await a.page.evaluate(({tipo,m})=>{document.querySelectorAll('.ov').forEach(o=>o.remove());const x=db[tipo].find(y=>y.nombre===m);if(tipo==='productos')formProducto(x.id);else formCliente(x.id);},{tipo,m});
+      await a.page.fill(sel,valor(m));await cambiar(b,tipo,m,z.dos);await unaVez(b);
+      await bajar(a,({tipo,m})=>{const o=db[tipo].find(y=>y.nombre===m);return tipo==='productos'?o.precio===250:o.tel==='777';},{tipo,m});
+      await a.page.click(boton);await a.page.waitForTimeout(700);const q=await unaVez(a),e=await comoQuedo(tipo,m);
+      ver(e.ok&&!q.length,`campos: ${tipo}, con el editor abierto cuando llega el cambio → ${e.v}${q.length?' → '+q.join(' | '):''}`);
+    }
+
+    // 5g. Deuda que llega de otro equipo mientras se elimina al cliente.
+    const fiar=(x,m)=>x.page.evaluate(async({m,base})=>{const p=db.productos.find(y=>y.nombre===base),cl=db.clientes.find(y=>y.nombre===m);ticket=[{id:uid(),tipo:'producto',prodId:p.id,nombre:base,precio:p.precio,cant:1}];recibido='';clienteFiado=cl.id;if(cerrarVenta('fiado')===false)throw new Error('VENTA_NO_CERRADA');await colaPersistenciaIdb;document.querySelectorAll('.ov').forEach(o=>o.remove());},{m,base:UNO.marca+' producto base'});
+    const deuda=m=>sql(`select coalesce(sum(f.monto),0)::float from fiado_cargos f join clientes c on c.id=f.cliente_id where c.comercio_id='${UNO.id}' and c.nombre='${m}'`);
+    if(activo('deuda')){
+      await turno(b.page);let m=await preparar('clientes','deuda');
+      await a.page.evaluate(async m=>{document.querySelectorAll('.ov').forEach(o=>o.remove());globalThis.__av=[];const base=aviso;aviso=t=>{globalThis.__av.push(String(t));return base(t);};formCliente(db.clientes.find(y=>y.nombre===m).id);document.querySelector('#delC').click();},m);
+      await fiar(b,m);const qb=await unaVez(b);await bajar(a,m=>Number(db.clientes.find(y=>y.nombre===m)?.saldo)>0,m);
+      await a.page.click('#okC');await a.page.waitForTimeout(700);const q=await unaVez(a),av=await a.page.evaluate(()=>globalThis.__av);
+      ver(vivo('clientes',m)==='t'&&Number(deuda(m))>0&&await local(a,'clientes',m)===1&&!q.length&&!qb.length&&av.some(x=>/debe/.test(x)),`deuda: entra un fiado real con la confirmación abierta → servidor ${vivo('clientes',m)==='t'?'activo':'ELIMINADO'}, deuda ${deuda(m)}; avisos: ${av.join(' / ')}${qb.length?' → dos: '+qb.join(' | '):''}`);
+      // La deuda ya está en el servidor y la eliminación, hecha sin saberlo, llega después.
+      m=await preparar('clientes','deuda previa');await red(a,false);await fiar(b,m);await unaVez(b);await eliminar(a,'clientes',m);await red(a,true);const q2=await unaVez(a);await recibir(b,'clientes',m,false);
+      r.deudaPrevia=`servidor ${vivo('clientes',m)==='f'?'eliminado':'activo'}, deuda ${deuda(m)}, en la lista de uno ${await local(a,'clientes',m)} y de dos ${await local(b,'clientes',m)}, cola ${q2.join(' | ')||'vacía'}`;
+      console.log('NOTA  la baja llega después de la deuda → '+r.deudaPrevia);
+    }
+
+    // Un producto inexistente o de otro comercio lo frena la clave foránea (comercio_id, producto_id) al insertar la línea;
+    // un componente, la validación de la función. Las dos formas cuentan como rechazo.
+    const rechazo=/PRODUCTO_INVALIDO|venta_item_producto_fk/;
+    // 5h. El servidor sigue rechazando lo que no corresponde y registra cada venta una sola vez.
+    if(activo('servidor')){
+      const m=await preparar('productos','servidor'),cb=marca('combo servidor');await turno(a.page);
+      await a.page.evaluate(async({m,cb})=>{const p=db.productos.find(x=>x.nombre===m);db.combos.push({id:uid(),nombre:cb,items:[{prodId:p.id,cant:1}],precio:100,activo:true});await guardar();
+        for(const t of ['producto','combo']){ticket=[];if(t==='combo')agregarComboAlTicket(db.combos.find(x=>x.nombre===cb));else ticket=[{id:uid(),tipo:'producto',prodId:p.id,nombre:m,precio:p.precio,cant:1}];recibido='';clienteFiado='';if(cerrarVenta('efectivo')===false)throw new Error('VENTA_NO_CERRADA');await colaPersistenciaIdb;document.querySelectorAll('.ov').forEach(o=>o.remove());}},{m,cb});
+      await unaVez(a);await eliminar(b,'productos',m);await unaVez(b);
+      const ajeno=sql(`select id from productos where comercio_id='${DOS.id}' and deleted_at is null limit 1`),propio=sql(`select id from productos where comercio_id='${UNO.id}' and nombre='${m}'`);
+      const s=await a.page.evaluate(async({ajeno,propio})=>{
+        const ventas=(await f3LeerOutbox()).filter(o=>o.operationType==='registrar_venta_v4'&&o.estado==='confirmado_v4').sort((x,y)=>x.localSeq-y.localSeq).slice(-2),out={};let i=0;
+        const pedir=async(op,id,p)=>{const x=await sb.rpc('registrar_venta_v4',{p_operation_id:id,p_comercio_id:op.comercioId,p_payload:p});return x.error?String(x.error.message):'ok';};
+        for(const op of ventas){
+          const combo=op.payload.items[0].tipo==='combo',n=combo?'componente':'producto';
+          const copia=pid=>{const p=structuredClone(op.payload);p.venta.id=crypto.randomUUID();p.venta.legacy_id='prueba-'+p.venta.id;p.venta.ticket_seq=Number(p.venta.ticket_seq)+100000+Date.now()%100000+(++i);for(const it of p.items){it.id=crypto.randomUUID();if(combo)it.componentes.forEach(k=>k.producto_id=pid);else it.producto_id=pid;}return p;};
+          out[n+' inexistente']=await pedir(op,crypto.randomUUID(),copia(crypto.randomUUID()));out[n+' de otro comercio']=await pedir(op,crypto.randomUUID(),copia(ajeno));
+          const p=copia(propio),id=crypto.randomUUID();out[n+' eliminado']=await pedir(op,id,p);out[n+' repetido']=await pedir(op,id,p);out[n+' otra operación']=await pedir(op,crypto.randomUUID(),p);out[n+' id']=p.venta.id;
+        }return out;},{ajeno,propio});
+      for(const n of ['producto','componente']){
+        ver(rechazo.test(s[n+' inexistente'])&&rechazo.test(s[n+' de otro comercio']),`servidor: rechaza un ${n} inexistente (${s[n+' inexistente']}) y uno de otro comercio (${s[n+' de otro comercio']})`);
+        const k=sql(`select (select count(*) from ventas where id='${s[n+' id']}')||'/'||(select count(*) from movimientos_stock where origen_id='${s[n+' id']}')`);
+        ver(s[n+' eliminado']==='ok'&&k==='1/1',`servidor: ${n} eliminado → ${s[n+' eliminado']}; repetida: ${s[n+' repetido']}; con otra operación: ${s[n+' otra operación'].slice(0,70)}; ventas/movimientos ${k}`);
+      }
     }
 
     // 6. Lo histórico de un producto eliminado se conserva: ventas, costos y movimientos.
