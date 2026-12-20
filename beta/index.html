@@ -1258,8 +1258,8 @@ body:has(.ov.reader-v2) #mcLectorLaboratorio{display:none!important}
 const MICOMERCIO_BUILD=Object.freeze({
   version:'6.0.0-f6-rc2',
   phase:'F6',
-  packageRevision:124,
-  packageEdition:'2026-12-19-rev124-aislamiento-r3',
+  packageRevision:126,
+  packageEdition:'2026-12-20-rev126-eliminaciones-r1',
   baseBuild:'5.0.0-f5-rc2',
   projectionContract:'f5-projection-v1',
   configContract:'11-canonical+6-legacy-only',
@@ -2596,8 +2596,9 @@ async function f3GuardarMaestroCanonico(op,tabla,row){
     if(error)throw error;return data;
   };
   const superada=async actual=>{
-    if(!recuperada)return null;
+    // Lo eliminado en cualquier equipo prevalece sobre una edición: editar nunca restaura.
     if(actual.deleted_at)return {id,superada:true,razon:'borrado_remoto'};
+    if(!recuperada)return null;
     const seq=Number(op.localSeq)||0;
     if(seq>0&&op.deviceId){
       const posterior=(vig(await f3LeerOutbox())).find(o=>o.estado==='confirmado_v4'&&o.comercioId===op.comercioId&&o.deviceId===op.deviceId&&o.operationType===op.operationType&&String(o.entityId||'')===String(op.entityId||id)&&Number(o.localSeq)>seq);
@@ -2613,18 +2614,16 @@ async function f3GuardarMaestroCanonico(op,tabla,row){
     const yaSuperada=vig(await superada(actual));if(yaSuperada)return yaSuperada;
     // Estas identidades pertenecen a la fila del servidor, también al recuperar
     // payloads antiguos que llevaban el ID local v4:<uuid> como legacy_id.
-    const cambios={...row};delete cambios.id;delete cambios.comercio_id;delete cambios.legacy_id;
-    let q=sb.from(tabla).update(cambios).eq('comercio_id',cid).eq('id',id);
-    if(recuperada){
-      for(const campo of ['updated_at_device','updated_at_server'])q=actual[campo]==null?q.is(campo,null):q.eq(campo,actual[campo]);
-      q=q.is('deleted_at',null);
-    }
+    // deleted_at tampoco viaja: lo traen vacío las ediciones que ya estaban en la cola.
+    const cambios={...row};delete cambios.id;delete cambios.comercio_id;delete cambios.legacy_id;delete cambios.deleted_at;
+    let q=sb.from(tabla).update(cambios).eq('comercio_id',cid).eq('id',id).is('deleted_at',null);
+    if(recuperada)for(const campo of ['updated_at_device','updated_at_server'])q=actual[campo]==null?q.is(campo,null):q.eq(campo,actual[campo]);
     const {data,error}=vig(await q.select('id').maybeSingle());
     if(error)throw error;
     if(!data||String(data.id)!==id){
       // Releer una sola vez: otra edición/borrado pudo llegar entre SELECT y
       // UPDATE. Un cero por permisos sigue siendo un error, no una confirmación.
-      if(recuperada){const ahora=vig(await buscar()),r=ahora&&vig(await superada(ahora));if(r)return r;}
+      const ahora=vig(await buscar()),r=ahora&&vig(await superada(ahora));if(r)return r;
       throw new Error('F3_MAESTRO_ACTUALIZACION_NO_CONFIRMADA');
     }
     return {id};
@@ -2643,6 +2642,7 @@ async function f3GuardarMaestroCanonico(op,tabla,row){
   if(!data||String(data.id)!==id)throw new Error('F3_MAESTRO_ACTUALIZACION_NO_CONFIRMADA');
   return {id};
 }
+function f3NombreMaestro(op){const p=op.payload||{},n=(p.row||p).nombre;return n?`"${n}"`:'Ese descuento';}
 async function f3EnviarOperacion(op){
   const vig=f3Guardia();
   const t=op.operationType,p=op.payload,cid=op.comercioId;
@@ -2659,7 +2659,13 @@ async function f3EnviarOperacion(op){
   if(t==='maestro_config_upsert_v4'){vig(await f5ActualizarConfigRemota(p,cid));return {id:cid};}
   if(/^maestro_(producto|cliente|combo|promocione|promocion)_delete_v4$/.test(t)){
     const tabla=t.includes('producto_')?'productos':t.includes('cliente_')?'clientes':t.includes('combo_')?'combos':'promociones';
-    const {error}=vig(await sb.from(tabla).update({deleted_at:p.deleted_at||new Date().toISOString()}).eq('comercio_id',cid).eq('id',p.id));if(error)throw error;return {id:p.id,deleted:true};
+    const {data,error}=vig(await sb.from(tabla).update({deleted_at:p.deleted_at||new Date().toISOString()}).eq('comercio_id',cid).eq('id',p.id).select('id').maybeSingle());if(error)throw error;
+    if(!data){
+      // Cero filas: puede no existir todavía, o faltar el permiso. Sólo lo segundo es una falla.
+      const {data:queda,error:e2}=vig(await sb.from(tabla).select('id,deleted_at').eq('comercio_id',cid).eq('id',p.id).maybeSingle());if(e2)throw e2;
+      if(queda&&!queda.deleted_at)throw new Error('F3_MAESTRO_ACTUALIZACION_NO_CONFIRMADA');
+    }
+    return {id:p.id,deleted:true};
   }
   const {data,error}=vig(await sb.rpc(t,{p_operation_id:op.operationId,p_comercio_id:cid,p_payload:p}));if(error)throw error;return data;
 }
@@ -2844,7 +2850,7 @@ async function f3ProcesarUna(op){
     op.estado='confirmado_v4';op.confirmedAt=new Date().toISOString();op.resultado=clonarLocal(data);op.ultimoError=null;op.nextAttemptAt=null;
     f3MarcarCierreConfirmado(op);
     vig(await f3ActualizarOutbox(op));
-    if(data&&data.superada)aviso(data.razon==='borrado_remoto'?'Conservamos el registro eliminado. La edición anterior quedó guardada y no lo restauró.':'Conservamos la edición posterior que ya estaba guardada. La edición anterior no la reemplazó.');
+    if(data&&data.superada)aviso(data.razon==='borrado_remoto'?`${f3NombreMaestro(op)} fue eliminado desde otro equipo. Tu cambio no se aplicó.`:'Conservamos la edición posterior que ya estaba guardada. La edición anterior no la reemplazó.');
     if(String(op.operationType||'').startsWith('maestro_')) vig(await f3ReactivarDependenciasPorMaestro(op));
     return true;
   }catch(e){
@@ -3613,6 +3619,21 @@ function fechaEntidad(x){
   const f=x&&x._syncAt||x&&x.fecha||x&&x.creada||x&&x.alta||'';
   const t=f?Date.parse(f):0; return Number.isFinite(t)?t:0;
 }
+// Un registro maestro eliminado no vuelve por una edición, aunque tenga fecha posterior.
+const COLECCIONES_MAESTRAS=['productos','clientes','combos','promociones'];
+function eliminacionPrevalece(coleccion,x,tombstone){
+  const t=tombstone?Date.parse(tombstone)||0:0;
+  return !!t&&(COLECCIONES_MAESTRAS.includes(coleccion)||fechaEntidad(x)<t);
+}
+// La copia de la nube reemplaza a la local entera. Pudo subirla un equipo que todavía no sabía de una eliminación.
+function adoptarCopiaNube(remota,local){
+  const out=migrarFormaDb(remota||{}),propias=local&&local._tombstones||{};
+  COLECCIONES_MAESTRAS.forEach(k=>{
+    const t=out._tombstones[k]={...(propias[k]||{}),...(out._tombstones[k]||{})};
+    out[k]=out[k].filter(x=>!eliminacionPrevalece(k,x,t[x.id]));
+  });
+  return out;
+}
 function mergeDb(a,b){
   a=migrarFormaDb(a); b=migrarFormaDb(b);
   const out=VACIA();
@@ -3625,9 +3646,9 @@ function mergeDb(a,b){
     const ids=new Set([...ma.keys(),...mb.keys(),...Object.keys(out._tombstones[k])]);
     out[k]=[];
     ids.forEach(id=>{
-      const x=ma.get(id), y=mb.get(id), tomb=out._tombstones[k][id], tt=tomb?Date.parse(tomb):0;
+      const x=ma.get(id), y=mb.get(id);
       const elegido=!x?y:!y?x:(fechaEntidad(y)>fechaEntidad(x)?y:x);
-      if(elegido && fechaEntidad(elegido)>=tt) out[k].push(deepCopy(elegido));
+      if(elegido && !eliminacionPrevalece(k,elegido,out._tombstones[k][id])) out[k].push(deepCopy(elegido));
     });
   });
   out._configSync={};
@@ -3920,7 +3941,7 @@ async function cargar(){
         vig(await guardarLocal(null,{full:true}));
         vig(await subirALaNube());
       } else {
-        db=migrarFormaDb(remoto.db||{});
+        db=adoptarCopiaNube(remoto.db,local&&local.db);
         revisionNube=Number(remoto.revision)||0;
       }
       ultimaNubeDb=deepCopy(db); snapshotLocal=deepCopy(db);
@@ -5076,6 +5097,12 @@ function agregarAlTicket(p,cant=1,presentacion=null){
   ultimoAgregado={id:l.id,cant,nombre,total:presentacion?presentacion.precio:l.precio*cant};
   pintarPOS();
   mostrarFeedbackProducto();
+}
+// Un editor puede quedar abierto mientras otro equipo cambia o elimina el registro: se guarda sobre el actual.
+function registroVigente(coleccion,x){
+  const actual=db[coleccion].find(y=>y.id===x.id)||null;
+  if(!actual)aviso('Fue eliminado desde otro equipo. No se guardaron los cambios.','bad');
+  return actual;
 }
 function comboStockDisponible(combo){
   const cantidades=new Map();
@@ -6808,10 +6835,12 @@ function formProducto(id,pre={},luego){
           unidad: su?'unidad':tipo, origenId, porAtado:upa, vence:$('#f_vence',ov).value||''};
         const fotoFile=$('#f_foto',ov).files&&$('#f_foto',ov).files[0];
         if(fotoFile&&sb&&sesion&&!enLinea){aviso('Para subir una foto necesitás conexión. Guardá el producto sin foto o volvé a intentarlo cuando vuelva internet.','bad');return;}
-        const anterior=p?deepCopy(p):null;
+        const vigente=p?registroVigente('productos',p):null;
+        if(p&&!vigente){borrarBorrador();return;}
+        const anterior=p?deepCopy(vigente):null;
         bloqueoGuardado(true);informarGuardado('Guardando…');
         let creado, esNuevo=!p;
-        if(p){ Object.assign(p,datos); creado=p; }
+        if(p){ Object.assign(vigente,datos); creado=vigente; }
         else{ creado={id:uid(),stock:stockNuevo,...datos};
               db.productos.push(creado);
               if(creado.stock) movimiento(creado.id,'ingreso',creado.stock,'Stock inicial'); }
@@ -7684,7 +7713,7 @@ function formPromocion(id){
         const objetivo=tipo==='producto'?(prod(obj)||{}).nombre:tipo==='pago'?(FORMAS[obj]||obj):obj;
         const modalidad=regla?regla.texto:'';
         const datos={nombre:`${modalidad||pct+'%'} en ${objetivo}`,tipo,objetivoId:obj,modalidad,porcentaje:modoCantidad?0:pct,desde,hasta,activa:v.activa!==false};
-        if(pr) Object.assign(pr,datos);
+        if(pr){const vigente=registroVigente('promociones',pr);if(!vigente)return;Object.assign(vigente,datos);}
         else db.promociones.push({id:uid(),creada:new Date().toISOString(),...datos});
         guardar(); cerrarModal(); pintarPromociones(); pintarNav();
         aviso(pr?'Promoción actualizada':'Promoción creada','ok');
@@ -7749,7 +7778,7 @@ function formCombo(id){
           tarea=null;cerrarModal();if(vista==='combos')vCombos($('#main'));else render();pintarNav();aviso(combo?'Combo actualizado':'Combo creado','ok');
         }catch(e){
           if(!tarea){if(creado)db.combos=db.combos.filter(x=>x.id!==creado.id);if(anterior){const ix=db.combos.findIndex(x=>x.id===anterior.id);if(ix>=0)db.combos[ix]=anterior;}}
-          error.hidden=false;error.textContent=tarea?'No se pudo confirmar el guardado. Reintentá este mismo combo.':'No se pudo guardar. Revisá el acceso y volvé a intentar.';boton.textContent=tarea?'Reintentar guardado':'Guardar';
+          error.hidden=false;error.textContent=tarea?'No se pudo confirmar el guardado. Reintentá este mismo combo.':e.message==='COMBO_NO_DISPONIBLE'?'Este combo fue eliminado desde otro equipo. No se guardaron los cambios.':'No se pudo guardar. Revisá el acceso y volvé a intentar.';boton.textContent=tarea?'Reintentar guardado':'Guardar';
         }finally{ocupado=false;if(ov.isConnected){bloquear();boton.focus();}}
       };
     }});
@@ -10758,7 +10787,7 @@ function formCliente(id,luego){
         const n=$('#c_nom',ov).value.trim();
         if(!n){aviso('Falta el nombre','bad');return;}
         let cc;
-        if(c){c.nombre=n;c.tel=$('#c_tel',ov).value.trim();cc=c;}
+        if(c){cc=registroVigente('clientes',c);if(!cc)return;cc.nombre=n;cc.tel=$('#c_tel',ov).value.trim();}
         else{cc={id:uid(),nombre:n,tel:$('#c_tel',ov).value.trim(),saldo:0,alta:new Date().toISOString()};db.clientes.push(cc);}
         guardar();cerrarModal();
         if(vista==='fiado') render(); else pintarNav();
@@ -10912,7 +10941,7 @@ async function fiadoAplicarCorreccionServidor(resultado,peticion,seq){
   let estadoRecuperado=null;
   if(resultado.legacy&&Number(resultado.legacy_current_revision||revision)>revision){
     const nube=vig(await obtenerNube());if(!nube||!nube.db)throw new Error('No se pudo recuperar el estado actual de la cuenta. Reintentá la misma corrección.');
-    const remoto=migrarFormaDb(nube.db);estadoRecuperado=remoto;puts=[];
+    const remoto=adoptarCopiaNube(nube.db,db);estadoRecuperado=remoto;puts=[];
     SYNC_COLECCIONES.forEach(coleccion=>{const ids=new Set((remoto[coleccion]||[]).map(x=>x.id));(remoto[coleccion]||[]).forEach(valor=>puts.push({coleccion,valor}));(db[coleccion]||[]).filter(x=>!ids.has(x.id)).forEach(x=>deletes.push({coleccion,id:x.id}));});revision=Number(nube.revision);
   }
   if(!resultado.legacy){
@@ -10926,6 +10955,8 @@ async function fiadoAplicarCorreccionServidor(resultado,peticion,seq){
     const clienteOriginal=original&&base.clientes.find(c=>c.id===original.clienteId);
     if(clienteOriginal)agregar('clientes',clienteOriginal);
   }
+  // La copia del servidor puede traer todavía un cliente que este equipo ya sabe eliminado.
+  if(resultado.legacy)puts=puts.filter(x=>!(COLECCIONES_MAESTRAS.includes(x.coleccion)&&db._tombstones&&db._tombstones[x.coleccion]&&db._tombstones[x.coleccion][x.valor.id]));
   // Datos entrantes confirmados: no crear otra operación ni reenviar el efecto al servidor.
   vig(await f32PersistirDatoEntrante({puts,deletes}));f32AplicarVisible({puts,deletes});
   if(estadoRecuperado)db=deepCopy(estadoRecuperado);
@@ -13984,7 +14015,7 @@ async function revisarCambiosNube(){
 
     const revFinal=Number(remoto.revision)||0;
     if(revFinal<=revisionNube) return;   // pudo haber cambiado entre ambas consultas
-    db=migrarFormaDb(remoto.db||{}); revisionNube=revFinal; snapshotLocal=deepCopy(db); ultimaNubeDb=deepCopy(db);
+    db=adoptarCopiaNube(remoto.db,db); revisionNube=revFinal; snapshotLocal=deepCopy(db); ultimaNubeDb=deepCopy(db);
     ultimaSync=new Date().toISOString(); vig(await guardarLocal(null,{full:true})); render();
   }catch(e){if(!f3EsCambioContexto(e))console.warn('No se pudieron consultar cambios remotos',e);}
 }
@@ -14315,7 +14346,10 @@ async function f32PersistirFinalizacion({mutarPull=null}={}){
 }
 
 function f32AplicarVisible({puts=[],deletes=[],configPatch=null,configSyncAt=null}){
-  puts.forEach(x=>{f32UpsertArray(db,x.coleccion,x.valor);f32UpsertArray(snapshotLocal,x.coleccion,x.valor);});
+  puts.forEach(x=>{
+    f32UpsertArray(db,x.coleccion,x.valor);f32UpsertArray(snapshotLocal,x.coleccion,x.valor);
+    for(const base of [db,snapshotLocal])if(COLECCIONES_MAESTRAS.includes(x.coleccion)&&base&&base._tombstones&&base._tombstones[x.coleccion])delete base._tombstones[x.coleccion][x.valor.id];
+  });
   deletes.forEach(x=>{
     f32DeleteArray(db,x.coleccion,x.id);f32DeleteArray(snapshotLocal,x.coleccion,x.id);
     f32Tombstone(db,x.coleccion,x.id,x.fecha);f32Tombstone(snapshotLocal,x.coleccion,x.id,x.fecha);
@@ -16270,6 +16304,7 @@ async function f34CompararOperacion(op,{rows=null,force=false}={}){
   if(force&&op.f34&&op.f34.estado===F34_ERROR&&f34MutableKey(op)&&f34HayMutablePosterior(op,rows)){
     return vig(await f34Marcar(op,{estado:F34_NC,razon:'F34_MUTABLE_SNAPSHOT_PERDIDO',error:op.f34.error||null,verifiedAt:new Date().toISOString(),diferencias:[],mutableKey:f34MutableKey(op)}));
   }
+  if(op.resultado&&op.resultado.superada)return vig(await f34Marcar(op,{estado:F34_NC,razon:'F34_EDICION_SUPERADA',verifiedAt:new Date().toISOString(),diferencias:[]}));
   const v3=rows.find(x=>x&&x.operationType==='v3_change_set'&&f34Num(x.localSeq)===f34Num(op.localSeq));
   if(!v3)return vig(await f34Marcar(op,{estado:F34_ERROR,razon:'F34_V3_CHANGE_SET_NO_ENCONTRADO',verifiedAt:new Date().toISOString(),diferencias:[]}));
   const spec=f34ExpectedFromV3(op,v3);if(!spec.ok)return vig(await f34Marcar(op,{estado:spec.estado||F34_ERROR,razon:spec.razon,verifiedAt:new Date().toISOString(),v3Estado:v3.estado,diferencias:[]}));

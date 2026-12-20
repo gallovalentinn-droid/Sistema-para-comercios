@@ -118,6 +118,7 @@ function load() {
     'f6ClaveTurno', 'f88HuellaArqueo', 'vCaja',
   ];
   vm.runInContext([
+    /^const COLECCIONES_MAESTRAS=.*$/m.exec(source)[0],
     ...names.map((name) => functionSource(name)),
     functionSource('htmlCierresAnteriores', true),
     functionSource('enlazarCierresAnteriores', true),

@@ -138,7 +138,9 @@ async function vaciarCola(page){
   }
 }
 
-(async()=>{
+// Otras pruebas de Docker usan estas mismas piezas.
+module.exports={chromium,ENTORNO,URL_APP,LOCAL,UNO,DOS,sql,comercios,ingresar,listo,turno,vaciarCola};
+if(require.main===module)(async()=>{
   if(!fs.existsSync(path.join(ENTORNO,'generado/local.json')))throw new Error('Falta MC_ENTORNO');
   const cred=await comercios(),corrida=Date.now().toString(36),r={version:'',escenarios:[],problemas:[]};
   const ver=(ok,texto)=>{r.escenarios.push((ok?'OK   ':'FALLA ')+texto);console.log((ok?'OK    ':'FALLA ')+texto);if(!ok)r.problemas.push(texto);return ok;};
