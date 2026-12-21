@@ -1,6 +1,6 @@
 # Fiados de clientes eliminados: diseño para implementar aparte
 
-Fecha: 20/12/2026 · Versión 2, con los ajustes de la revisión de Codex a REV126 r2 · Estado: **diseño, no programado**.
+Fecha: 20/12/2026 · Versión 3, con los ajustes de las revisiones de Codex a REV126 r2 · Estado: **diseño, no programado**.
 
 Se entrega en una rama propia, con sus propias migraciones, separada de REV126. La base se coordina con la futura integración de costos por rubro (REV125).
 
@@ -60,7 +60,8 @@ No alcanza con el reloj del equipo. Cada venta offline ya trae una autorización
 
 | Situación | Decisión |
 |---|---|
-| La autorización se emitió antes de `deleted_at`, y `created_at` está dentro de ella | Se acepta. El equipo no podía saber de la baja. |
+| Toda la ventana de la autorización (`issued_at` a `valid_until`) es anterior a `deleted_at`, y `created_at` está dentro de ella | Se acepta. La venta ocurrió antes de la baja, sin depender del reloj del equipo. |
+| La ventana empieza antes de `deleted_at` y termina después | Fecha dudosa: que la autorización sea anterior no prueba que la venta lo sea, y `created_at` sale del reloj del equipo. Queda `pendiente_de_decision`, con la fecha que informó el equipo, para que el comerciante la acepte o la rechace. No se incorpora sola, pero tampoco desaparece de la vista. (Ajuste de Codex.) |
 | La autorización se emitió después de `deleted_at` | El equipo estuvo en línea después de la baja y debió recibirla. La venta queda `pendiente_de_decision`, con el mecanismo que ya usa `_f5_validar_envelope`. No se pierde, no se duplica (misma `operation_id`) y no queda trabada: aparece para conciliar a la vista del comerciante. |
 | Venta en línea sin autorización offline a un cliente eliminado | Se rechaza con `CLIENTE_INVALIDO`. La app ya no lo ofrece. |
 | Cliente de otro comercio | Se rechaza, igual que hoy. |
@@ -97,7 +98,7 @@ Igual que en REV126, cada función se cambia sólo si su definición, su dueño 
 
 1. Fiado sin conexión y eliminación en el otro equipo, en los dos órdenes de llegada. Una sola venta, y la deuda visible en los dos equipos, también después de reiniciar.
 2. **Dos transacciones realmente simultáneas** (dos conexiones a PostgreSQL, una retenida con un bloqueo de prueba): cargo contra eliminación. Además, las dos secuencias. La deuda nunca queda invisible.
-3. Relojes adelantados y atrasados, `created_at` fuera de la autorización, autorización emitida antes y después de la baja, autorización vencida y revocada. Cada caso se acepta, queda para conciliar o se rechaza según la tabla. Nunca se duplica.
+3. Relojes adelantados y atrasados, `created_at` fuera de la autorización, autorización emitida antes y después de la baja, ventana que abarca la baja (queda para conciliar), autorización vencida y revocada. Cada caso se acepta, queda para conciliar o se rechaza según la tabla. Nunca se duplica.
 4. La misma operación enviada dos veces, y la misma venta con otra operación.
 5. Pago parcial, pago total y corrección de un pago que había dejado saldo cero, desde cada equipo. El historial se conserva.
 6. Intentar fiar de nuevo: el cliente no aparece en la lista y el servidor también lo rechaza.
