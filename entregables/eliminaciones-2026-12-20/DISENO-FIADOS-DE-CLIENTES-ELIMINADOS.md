@@ -1,70 +1,111 @@
 # Fiados de clientes eliminados: diseño para implementar aparte
 
-Fecha: 20/12/2026 · Rama: `claude/eliminaciones-entre-dispositivos` · Estado: **diseño, no programado**.
+Fecha: 20/12/2026 · Versión 2, con los ajustes de la revisión de Codex a REV126 r2 · Estado: **diseño, no programado**.
 
-Este trabajo sigue a REV126 r2. Ni r2 ni este documento cambian cómo se registra un fiado a un cliente eliminado.
+Se entrega en una rama propia, con sus propias migraciones, separada de REV126. La base se coordina con la futura integración de costos por rubro (REV125).
+
+## Objetivo
+
+Que ninguna deuda desaparezca de la vista del comerciante, sin importar en qué orden se sincronicen los equipos.
 
 ## Reglas aceptadas
 
 1. Un cliente eliminado sin deuda sigue eliminado y no aparece en ninguna parte.
-2. Un cliente eliminado con deuda pendiente aparece en Fiado como «Cliente eliminado», con su saldo.
+2. Un cliente eliminado con deuda pendiente aparece en Fiado como «Cliente eliminado», con su nombre y su saldo.
 3. Un fiado hecho antes de la eliminación y todavía sin sincronizar se registra una sola vez.
-4. Se pueden cobrar pagos parciales y totales de esa deuda.
+4. Se pueden cobrar pagos parciales y totales, y corregir pagos, conservando el historial.
 5. No se puede fiar de nuevo a un cliente eliminado.
 6. Para reactivarlo hace falta una acción explícita. Nada lo reactiva solo.
-7. El historial de operaciones se conserva.
+7. Se conserva el historial de operaciones.
 
-Además: la deuda se vincula siempre por id y dentro del mismo comercio. Nunca se une por nombre ni por teléfono.
+La deuda se vincula siempre por id y dentro del mismo comercio. Nunca se une por nombre ni por teléfono.
 
 ## Qué pasa hoy (verificado localmente en Docker, «Aislamiento Uno», 20/12/2026)
 
 | Caso | Resultado hoy |
 |---|---|
-| Equipo uno fía sin conexión; equipo dos elimina al cliente; vuelve la red | El servidor rechaza la venta con `CLIENTE_INVALIDO`. La app lo trata como una dependencia pendiente (`f3EsDependencia`) y la venta queda en la cola del equipo. |
-| El fiado llega al servidor y después llega la eliminación, hecha sin conexión desde el otro equipo | El servidor acepta la eliminación. La deuda queda en el servidor (`fiado_cargos`), pero el cliente desaparece de los dos equipos: **deuda invisible**. |
-| Entra un fiado real mientras la confirmación de eliminar está abierta (REV126 r2) | La app vuelve a leer al cliente, ve la deuda y no elimina. Antes de r2 se eliminaba. |
-
-r2 cierra el tercer caso del lado de la app. Los dos primeros necesitan este trabajo, con un cambio en el servidor.
+| Equipo uno fía sin conexión; equipo dos elimina al cliente; vuelve la red | El servidor rechaza la venta con `CLIENTE_INVALIDO` y la venta queda esperando en la cola del equipo. |
+| El fiado llega al servidor y después llega la eliminación, hecha sin conexión desde el otro equipo | El servidor acepta la eliminación. La deuda queda en `fiado_cargos`, pero el cliente desaparece de los dos equipos: **deuda invisible**. |
+| Entra un fiado mientras la confirmación de eliminar está abierta | REV126 r2 lo resuelve del lado de la app: vuelve a leer al cliente y no lo elimina. |
 
 ## Servidor
 
-**Funciones que hoy rechazan con `CLIENTE_INVALIDO`** (todas comprueban `c.deleted_at is null`):
+Hoy rechazan con `CLIENTE_INVALIDO` (`c.deleted_at is null`) estas funciones:
 
 - `private._registrar_venta_v4`
 - `private._f5_registrar_venta_offline`
 - `private._f5_registrar_pago_fiado_offline`
 - `private._corregir_pago_fiado_v1`
 
-**Propuesta:**
+### 1. Coordinación dentro de la base (ajuste de Codex 3)
 
-1. **Venta fiada.** Las dos funciones de venta aceptan un cliente eliminado del mismo comercio cuando la venta se hizo antes de la eliminación (`fecha_origen_device <= deleted_at`) y llega con autorización offline. Una venta nueva a un cliente eliminado se sigue rechazando con `CLIENTE_INVALIDO`. La idempotencia por `operation_id` no cambia: la misma operación devuelve el resultado anterior y no duplica.
-2. **Pagos y correcciones.** `_f5_registrar_pago_fiado_offline` y `_corregir_pago_fiado_v1` aceptan un cliente eliminado del mismo comercio mientras tenga saldo abierto (`v_fiado_cargos_abiertos`). Un pago que supera el saldo se rechaza igual que hoy.
-3. **Eliminar con deuda.** Un disparador `BEFORE UPDATE OF deleted_at ON clientes` rechaza poner `deleted_at` si el cliente tiene saldo abierto (`CLIENTE_CON_DEUDA`). Esto cierra la deuda invisible sin depender de qué equipo eliminó primero.
-4. **Reactivar.** Volver `deleted_at` a `null` sigue siendo un `UPDATE` normal, pedido sólo por la acción explícita de la app.
+Toda operación que crea un cargo, un pago o una corrección empieza bloqueando la fila del cliente:
 
-El control de comercio no cambia: el cliente tiene que pertenecer a `p_comercio_id` en todos los casos. Igual que la migración de productos, cada función se cambia sólo si su definición coincide con una conocida, comparada completa antes y después, con su reversión.
+```sql
+select ... from clientes where id = $1 and comercio_id = $2 for update
+```
+
+La eliminación es un `UPDATE` de esa misma fila, así que las dos operaciones quedan en fila: nunca corren a la vez sobre el mismo cliente.
+
+Un disparador `BEFORE UPDATE OF deleted_at ON clientes` rechaza la eliminación (`CLIENTE_CON_DEUDA`) si el cliente tiene saldo abierto. Mira el saldo con una consulta nueva, que ve lo confirmado por la otra transacción después de esperar el bloqueo.
+
+Resultado en cada orden:
+
+- **Primero el cargo:** la eliminación espera, ve la deuda y se rechaza. La app vuelve a mostrar al cliente.
+- **Primero la eliminación:** el cargo espera y ve al cliente eliminado. Se decide con la regla siguiente. Si se acepta, el cliente queda «eliminado con deuda» y sigue visible.
+
+### 2. Qué fiado se acepta para un cliente eliminado (ajuste de Codex 2)
+
+No alcanza con el reloj del equipo. Cada venta offline ya trae una autorización (`lease_id`), y el servidor fija sus límites: `issued_at` y `valid_until`. Además, `created_at` tiene que caer dentro de esa ventana; si no, `F5_CREATED_AT_OUTSIDE_LEASE`.
+
+| Situación | Decisión |
+|---|---|
+| La autorización se emitió antes de `deleted_at`, y `created_at` está dentro de ella | Se acepta. El equipo no podía saber de la baja. |
+| La autorización se emitió después de `deleted_at` | El equipo estuvo en línea después de la baja y debió recibirla. La venta queda `pendiente_de_decision`, con el mecanismo que ya usa `_f5_validar_envelope`. No se pierde, no se duplica (misma `operation_id`) y no queda trabada: aparece para conciliar a la vista del comerciante. |
+| Venta en línea sin autorización offline a un cliente eliminado | Se rechaza con `CLIENTE_INVALIDO`. La app ya no lo ofrece. |
+| Cliente de otro comercio | Se rechaza, igual que hoy. |
+
+### 3. Pagos y correcciones (ajuste de Codex 4)
+
+- Un pago a un cliente eliminado se acepta mientras tenga saldo abierto. Un pago que supere el saldo se rechaza igual que hoy.
+- La corrección de un pago (`_corregir_pago_fiado_v1`) no exige saldo abierto. Exige que el pago corregido sea de ese cliente y de ese comercio, y la autorización de siempre. Así se puede corregir un pago que había dejado el saldo en cero. Si la corrección vuelve a abrir deuda, el cliente reaparece como «Cliente eliminado».
+- El historial se conserva: las correcciones son registros nuevos, no se borra nada.
+
+### 4. Reactivar con una operación propia (ajuste de Codex 1)
+
+Una edición común no puede reactivar: desde REV126, `f3GuardarMaestroCanonico` da por superada una edición sobre una fila eliminada y nunca quita `deleted_at`. Eso queda como está, para que una edición vieja no reviva nada.
+
+Se agrega `reactivar_cliente_v1(p_operation_id, p_comercio_id, p_cliente_id, p_deleted_at_visto)`:
+
+- Exige el permiso de editar clientes del comercio y es idempotente por `p_operation_id`.
+- Sólo reactiva si `deleted_at` sigue siendo `p_deleted_at_visto`, es decir, la misma baja que vio quien reactiva. Si después hubo otra baja, devuelve «superada» y no la deshace. Un reintento viejo tampoco.
+- Queda registrada en el historial.
+
+Igual que en REV126, cada función se cambia sólo si su definición, su dueño y sus permisos coinciden con los aprobados, y tiene su reversión.
 
 ## App (`beta/index.html`)
 
-- **Eliminación recibida** (`eliminacionPrevalece`, `f32AplicarVisible`). Si el cliente tiene saldo local, se conserva con `eliminadoAt` en lugar de borrarlo.
-- **Elección de cliente** (los `<select>` de cobro, `elegirClienteParaFiado`, la búsqueda). Excluyen a los clientes con `eliminadoAt`, así no se les puede fiar de nuevo.
-- **Fiado** (`vFiado`, `tablaClientes`, `ledgerFiadoCliente`, el contador de deudores). Muestran a los eliminados con deuda con la etiqueta «Cliente eliminado» y permiten registrar pagos. Cuando el saldo llega a cero, desaparecen.
-- **Rechazo `CLIENTE_CON_DEUDA`.** La app vuelve a mostrar al cliente y avisa que tiene deuda.
-- **Reactivar.** Botón en la ficha de un eliminado con deuda. Pide confirmación y encola un `maestro_cliente_upsert_v4` con `deleted_at` vacío.
-- **Cierre de caja y conciliación** (`f34…`). Cuentan los pagos de estos clientes igual que los de cualquier otro.
+- **Eliminación recibida** (`eliminacionPrevalece`, `f32AplicarVisible`). Si el cliente tiene saldo, se conserva con `eliminadoAt` en lugar de borrarlo.
+- **Elegir cliente** (los `<select>` de cobro, `elegirClienteParaFiado`, la búsqueda). Excluyen a los clientes con `eliminadoAt`.
+- **Fiado** (`vFiado`, `tablaClientes`, `ledgerFiadoCliente`, el contador de deudores). Muestran nombre, «Cliente eliminado» y saldo. Permiten cobrar y corregir. Al saldar, el cliente desaparece.
+- **Rechazo `CLIENTE_CON_DEUDA`.** La app restaura al cliente y avisa que tiene deuda.
+- **Ventas `pendiente_de_decision`.** Se muestran en la conciliación con el cliente y el monto.
+- **Reactivar.** Botón en la ficha de un eliminado con deuda. Pide confirmación y encola `reactivar_cliente_v1` con la `deleted_at` que se está viendo.
+- **Cierre de caja y conciliación** (`f34…`). Incluyen estos pagos como cualquier otro.
 
-## Pruebas necesarias (Docker, dos equipos de «Aislamiento Uno», con «Aislamiento Dos» como control)
+## Pruebas necesarias (Docker, dos equipos de «Aislamiento Uno», «Aislamiento Dos» como control)
 
-1. Fiado sin conexión, eliminación en el otro equipo, vuelve la red, en los dos órdenes de llegada. Una sola venta, deuda visible en los dos equipos y después de reiniciar.
-2. La misma operación enviada dos veces, y la misma venta con otra operación. No duplica.
-3. Pago parcial, pago total y corrección de pago desde cada equipo. Al saldar, el cliente desaparece de los dos.
-4. Intentar fiar de nuevo: el cliente no aparece en la lista y el servidor también lo rechaza.
-5. Eliminación de un cliente con deuda que llega al servidor después de la deuda: se rechaza y el cliente vuelve a aparecer.
-6. Reactivación explícita: el cliente vuelve a la lista de los dos equipos. Ninguna otra acción lo reactiva.
-7. Un cliente de «Aislamiento Dos» con el mismo nombre y teléfono no se mezcla.
-8. Cierre de caja y conciliación en los dos equipos, con los pagos incluidos.
-9. Migración y reversión aplicadas a definiciones alteradas: se rechazan sin cambiar nada.
+1. Fiado sin conexión y eliminación en el otro equipo, en los dos órdenes de llegada. Una sola venta, y la deuda visible en los dos equipos, también después de reiniciar.
+2. **Dos transacciones realmente simultáneas** (dos conexiones a PostgreSQL, una retenida con un bloqueo de prueba): cargo contra eliminación. Además, las dos secuencias. La deuda nunca queda invisible.
+3. Relojes adelantados y atrasados, `created_at` fuera de la autorización, autorización emitida antes y después de la baja, autorización vencida y revocada. Cada caso se acepta, queda para conciliar o se rechaza según la tabla. Nunca se duplica.
+4. La misma operación enviada dos veces, y la misma venta con otra operación.
+5. Pago parcial, pago total y corrección de un pago que había dejado saldo cero, desde cada equipo. El historial se conserva.
+6. Intentar fiar de nuevo: el cliente no aparece en la lista y el servidor también lo rechaza.
+7. Reactivar: funciona una vez. Un reintento viejo no deshace una baja posterior, y ninguna edición común reactiva.
+8. Un cliente de «Aislamiento Dos» con el mismo nombre y teléfono no se mezcla.
+9. Cierre de caja y conciliación en los dos equipos.
+10. Migraciones aplicadas a definiciones, dueños y permisos alterados: se detienen sin cambiar nada.
 
 ## Orden de entrega
 
-Como la migración de productos: primero el servidor, después la app. Cada paso en producción necesita su propia autorización.
+Primero el servidor y después la app. Cada paso en producción necesita su propia autorización.

@@ -117,3 +117,54 @@ Medidas con el mismo recorrido en REV124 y r2:
 - **Verificado en código:** sí.
 - **Verificado localmente:** suite, navegador y Docker.
 - **Verificado en el entorno público:** no corresponde, porque no se publicó.
+
+## Anexo, 20/12/2026: después de la revisión de Codex
+
+Codex aprobó la aplicación. Su prueba corregida, `revision-126-r2-editores.cjs`, pasa 6 de 6 en esta rama. La aplicación no cambió en este anexo: siguen valiendo `51411cc` y la integridad de 50 archivos.
+
+**Dueño y permisos de la migración**
+
+La referencia aprobada sale de la auditoría de producción del 7/10/2026 y coincide con Docker:
+
+- dueño `postgres`;
+- permisos `{postgres=X/postgres,authenticated=X/postgres}`;
+- puede ejecutar `authenticated`; no pueden `anon`, `service_role` ni `PUBLIC`.
+
+Cómo se usa:
+
+- `migracion.sql` y `reversion.sql` comparan dueño, permisos exactos y ejecución efectiva **antes de cualquier retorno**, también cuando la función ya estaba migrada o revertida.
+- Ante una diferencia se detienen con `VENTA_OFFLINE_PERMISOS_DISTINTOS` y no corrigen permisos.
+- Después de cambiar la función vuelven a exigir el mismo dueño y los mismos permisos.
+
+`probar-migracion.cjs` da 34/34 en una base descartable. Prueba dueño distinto, `anon`, `service_role` o `PUBLIC` con permiso, y `authenticated` sin permiso, sobre la función original y sobre la ya migrada.
+
+**Consulta previa**
+
+`consulta-previa.sql` es de solo lectura y termina con `rollback`. Informa:
+
+- el estado de la función: original, ya migrada o distinta;
+- su huella;
+- si el dueño, los permisos, la ejecución efectiva y los atributos son los aprobados.
+
+En Docker dio «original», luego «ya migrada» y otra vez «original» al revertir, con todo aprobado. La función de Docker quedó como estaba (`b2afdc0e…`). No se ejecutó en producción.
+
+**Orden de publicación (Codex)**
+
+1. Consulta previa en producción.
+2. Migración autorizada.
+3. Compatibilidad con REV124 con datos de prueba autorizados: venta offline con producto eliminado, combo, reenvío sin duplicar, aislamiento y cierre de caja.
+4. Publicar REV126 con autorización.
+5. Repetir en la beta pública.
+
+No revertir la migración mientras haya equipos con REV126 sin revisar antes las ventas pendientes.
+
+**Fiados de clientes eliminados**
+
+El diseño pasó a la versión 2, con los cuatro ajustes de Codex:
+
+- reactivación con una operación propia;
+- autorización offline anclada en el servidor en lugar del reloj del equipo;
+- coordinación del cargo y la baja con un bloqueo sobre la fila del cliente;
+- correcciones de pagos aunque el saldo haya quedado en cero.
+
+Sigue sin programar y va en una rama aparte.
