@@ -1258,8 +1258,8 @@ body:has(.ov.reader-v2) #mcLectorLaboratorio{display:none!important}
 const MICOMERCIO_BUILD=Object.freeze({
   version:'6.0.0-f6-rc2',
   phase:'F6',
-  packageRevision:127,
-  packageEdition:'2026-12-23-rev127-historial-r1',
+  packageRevision:128,
+  packageEdition:'2026-12-23-rev128-sincronizacion-r1',
   baseBuild:'5.0.0-f5-rc2',
   projectionContract:'f5-projection-v1',
   configContract:'11-canonical+6-legacy-only',
@@ -2392,6 +2392,7 @@ function f3OperacionCierre(cierre){
     }:{}),
     venta_ids:ventaIds,pago_ids:pagoIds,egreso_ids:egresoIds
   },{session:ses});
+  if(op)op.cierrePorTurno=true;
   if(op&&faltan>0){
     op.estado='bloqueada_v4';op.ultimoError=`F3_CIERRE_REFERENCIAS_NO_MIGRADAS:${faltan}`;
     aviso('F3 shadow: el cierre no puede enviarse todavía porque contiene referencias v4 no migradas. Requiere revisión.','bad');
@@ -2847,6 +2848,11 @@ async function f3ProcesarUna(op){
   const vig=f3Guardia();
   if(!f3Activo()||!enLinea) return false;
   if(op.estado==='bloqueada_v4'||op.estado==='dead_letter_v4'||op.estado==='pausado_licencia_v4'||op.estado==='confirmado_v4') return false;
+  if(op.estado==='esperando_excepcion_v4')return false;
+  if(op.operationType==='registrar_venta_v4'&&/venta_ticket_por_caja_uq/i.test(op.ultimoError||'')){
+    op.conflictoTicket=true;op.estado='esperando_excepcion_v4';op.nextAttemptAt=null;
+    vig(await f3ActualizarOutbox(op));return false;
+  }
   if(op.nextAttemptAt&&Date.parse(op.nextAttemptAt)>Date.now()) return false;
   if(f3SyncPausa())return false;
   const syncScope=f3SyncScope();
@@ -2872,8 +2878,7 @@ async function f3ProcesarUna(op){
     }
     if(op.operationType==='cerrar_sesion_caja_v4'){
       const all=vig(await f3LeerOutbox());
-      const estadosDivergentes=new Set(['dead_letter_v4','esperando_excepcion_v4','bloqueada_v4']);
-      const bloqueante=all.some(x=>x.streamKey===op.streamKey&&Number(x.localSeq)<Number(op.localSeq)&&estadosDivergentes.has(x.estado));
+      const bloqueante=all.some(x=>x.operationId!==op.operationId&&x.estado!=='confirmado_v4'&&f33MismaCorrienteAnterior(x,op));
       if(bloqueante){op.estado='esperando_excepcion_v4';op.ultimoError='F3_CIERRE_BLOQUEADO_POR_DIVERGENCIA_PREVIA';vig(await f3ActualizarOutbox(op));return false;}
     }
     const data=vig(await f3EnviarOperacion(op));
@@ -2895,7 +2900,10 @@ async function f3ProcesarUna(op){
     else op.intentos=(Number(op.intentos)||0)+1;
     if(syncScope===f3SyncScope())nuevaAlerta=f3SyncObservarBloqueo(op,{falloBackend});
     op.ultimoError=f3MensajeError(e);
-    if(f3EsLicencia(e)){
+    if(op.operationType==='registrar_venta_v4'&&f3CodigoError(e)==='23505'&&/venta_ticket_por_caja_uq/i.test(op.ultimoError)){
+      op.estado='esperando_excepcion_v4';op.nextAttemptAt=null;op.conflictoTicket=true;
+      aviso('Número de ticket ya registrado. Conservamos la venta para revisar en Sincronización.','bad');
+    }else if(f3EsLicencia(e)){
       op.estado='pausado_licencia_v4';op.nextAttemptAt=null;
     }else if(f3EsExcepcionManual(e,op)){
       op.estado='esperando_excepcion_v4';op.nextAttemptAt=null;
@@ -3105,6 +3113,7 @@ async function f3ReintentarDeadLetters(){
   const vig=f3Guardia();
   const all=vig(await f3LeerOutbox());
   for(const o of all.filter(x=>x.estado==='dead_letter_v4'||x.estado==='pausado_licencia_v4'||x.estado==='esperando_excepcion_v4')){
+    if(f128TicketEnConflicto(o))continue;
     o.estado='pendiente_v4';o.intentos=0;o.nextAttemptAt=null;o.ultimoError=null;vig(await f3ActualizarOutbox(o));
   }
   return f3ProcesarOutbox();
@@ -4860,6 +4869,8 @@ function f62ResumenSync(s){
   if(problemas)return {tono:'bad',texto:`${problemas} operación${problemas===1?'':'es'} para revisar`,accion:'panel'};
   if(pendientes)return {tono:'warn',texto:`${pendientes} operaci${pendientes===1?'ón':'ones'} sin subir · Reintentar`,accion:'retry'};
   if(s.sincronizando||s.guardando)return {tono:'warn',texto:'Sincronizando…',accion:'panel'};
+  if(s.descargando)return {tono:'warn',texto:'Descargando datos del comercio…',accion:'panel'};
+  if(s.incompleta)return {tono:'warn',texto:'Datos del comercio pendientes de actualizar',accion:'panel'};
   return {tono:'ok',texto:'Guardado en la nube',accion:'panel'};
 }
 function f62RevisionNueva(swText,actual){
@@ -4914,6 +4925,98 @@ function ir(v){
   if(v!=='caja')rev31ReabrirTrasCierre=false;
   vista=v; render();
 }
+// Lectura independiente del historial local y del conteo ciego.
+let f128Comun=null,f128Timer=null;
+function f128Contexto(){
+  if(!['caja','resumen'].includes(vista)||!sb||!sesion?.user?.id||interfazProtegida||
+     f61SesionCerrada||!f3Estado.comercioId||!f3TienePermisoServidor('resumen_ver'))return null;
+  const rango=rangoPeriodo(vista==='caja'?'hoy':periodoResumen);
+  if(!rango.ok)return null;
+  const desde=fechaLocalISO(rango.ini),hasta=fechaLocalISO(rango.fin);
+  const clave=JSON.stringify([f3ContextoDatos(),f5MembresiaActual()?.permission_version,vista,desde,hasta]);
+  return {clave,desde,hasta,comercio:f3Estado.comercioId};
+}
+function f128Montar(m){
+  clearTimeout(f128Timer);
+  const ctx=f128Contexto();
+  if(!ctx||m.querySelector('#cierreCiegoPendiente')){f128Comun=null;return;}
+  if(f128Comun?.clave!==ctx.clave)f128Comun={...ctx,filas:[],hora:0,abierto:false};
+  const estado=f128Comun;
+  const panel=document.createElement('section');
+  panel.id='comercioCompartido';panel.className='card';panel.style.marginBottom='16px';
+  const referencia=vista==='resumen'?m.querySelector('.resumen-fechas')||m.querySelector('.head'):m.querySelector('.head');
+  if(referencia)referencia.after(panel);else m.prepend(panel);
+  f128Pintar(estado);
+  void f128Actualizar(estado);
+}
+function f128Vigente(e){
+  return e===f128Comun&&e.clave===f128Contexto()?.clave;
+}
+function f128Pintar(e){
+  const panel=document.getElementById('comercioCompartido');
+  if(!panel||!f128Vigente(e))return;
+  const d=e.datos;
+  const aviso=!enLinea?'Sin conexión.':e.error?'No pudimos actualizar la consulta.':!d?'Consultando el servidor…':'';
+  const local=e.pendientes==null?'':e.pendientes?' · '+e.pendientes+' operaciones locales sin confirmar':'';
+  panel.innerHTML=`<div class="card-h"><h2>Todo el comercio${vista==='caja'?' · Hoy':''}</h2>
+    <button class="btn ghost sm" data-actualizar ${!enLinea||e.cargando?'disabled':''}>Actualizar</button></div>
+    <div class="card-b"><div class="hint" role="status">${aviso} ${d?'Datos del servidor al '+fFH(d.actualizado):''}${local}</div>
+    ${d?`<div class="grid3" style="margin:12px 0">
+      <div class="kpi"><span>Vendido</span><b>${$m(d.vendido)}</b></div>
+      <div class="kpi"><span>Ventas vigentes</span><b>${Number(d.ventas)}</b></div>
+      <div class="kpi"><span>Cierres registrados</span><b>${Number(d.cierres)}</b></div></div>
+      <details id="ventasComercio" ${e.abierto?'open':''}><summary>Ventas de todos los equipos · ${Number(d.anuladas)} anuladas</summary>
+      <div class="hint" style="margin:12px 0">Cobros de fiado brutos ${$m(d.cobros)} · Egresos sin reversiones ${$m(d.egresos)}</div>
+      ${e.filas.map(v=>`<div style="display:flex;justify-content:space-between;gap:10px;padding:9px 0;border-top:1px solid var(--line)">
+        <div><b>${esc(v.ticket_ref||'#'+v.ticket_seq)}</b><div class="hint">${fFH(v.fecha)} · ${esc(v.forma)}</div></div>
+        <div class="r">${v.anulada?'<span class="pill warn">Anulada</span> ':''}${$m(v.total)}</div></div>`).join('')||'Sin ventas en este período.'}
+      ${e.mas?`<button class="btn ghost sm" data-mas ${!enLinea||e.cargando?'disabled':''}>Ver anteriores</button>`:''}</details>`:''}
+      <div class="hint" style="margin-top:12px">${vista==='caja'?'El conteo y el cierre corresponden al turno de este equipo.':'El análisis de abajo usa la copia local y puede diferir mientras se sincroniza.'}</div></div>`;
+  panel.querySelector('[data-actualizar]').onclick=()=>f128Actualizar(e,true);
+  const lista=panel.querySelector('details');
+  if(lista)lista.ontoggle=()=>{if(lista.isConnected)e.abierto=lista.open;};
+  const mas=panel.querySelector('[data-mas]');
+  if(mas)mas.onclick=()=>f128Actualizar(e,true,true);
+}
+async function f128Actualizar(e,forzar=false,mas=false){
+  if(!f128Vigente(e))return;
+  clearTimeout(f128Timer);
+  f128Timer=setTimeout(()=>{
+    if(e!==f128Comun)return;
+    if(f128Vigente(e))return f128Actualizar(e);
+    // Cambio de fecha, sesión o permisos mientras la pantalla quedó abierta.
+    document.getElementById('comercioCompartido')?.remove();
+    f128Comun=null;
+    if(f128Contexto())f128Montar(document.getElementById('main'));
+  },20000);
+  if(document.hidden||e.cargando)return;
+  if(!enLinea){f128Pintar(e);return;}
+  if(!forzar&&Date.now()-e.hora<15000)return;
+  const anterior=mas?e.filas.at(-1):null;
+  e.cargando=true;
+  const control=new AbortController(),limite=setTimeout(()=>control.abort(),15000);
+  try{
+    const {data,error}=await sb.rpc('vista_comercio_v1',{p_comercio:e.comercio,p_desde:e.desde,p_hasta:e.hasta,
+      p_antes:anterior?.fecha??null,p_id:anterior?.id??null}).abortSignal(control.signal);
+    if(!f128Vigente(e))return;
+    if(error||!Array.isArray(data?.filas)){
+      if(error?.code==='42501'){e.datos=null;e.filas=[];}
+      throw new Error('CONSULTA_INCOMPLETA');
+    }
+    const conservar=!forzar&&e.abierto&&e.filas.length>50&&data.anuladas===e.datos?.anuladas&&
+      data.ventas===e.datos?.ventas&&data.vendido===e.datos?.vendido&&data.filas[0]?.id===e.filas[0]?.id;
+    e.datos=data;
+    if(!conservar)e.mas=data.filas.length>50;
+    const lista=data.filas.slice(0,50);
+    if(mas)e.filas.push(...lista);
+    else if(!conservar)e.filas=lista;
+    e.error=false;
+  }catch(_){e.error=true;}
+  finally{
+    clearTimeout(limite);e.cargando=false;e.hora=Date.now();
+    if(f128Vigente(e))f128Pintar(e);
+  }
+}
 function render(){
   if(typeof mpProcesarRetorno==='function')mpProcesarRetorno();
   if(typeof cierreConteoPendienteUX!=='undefined'&&cierreConteoPendienteUX&&cierreConteoPendienteUX.usuario===sesion?.user?.id&&cierreConteoPendienteUX.comercio===f3Estado?.comercioId)vista='caja';
@@ -4929,6 +5032,7 @@ function render(){
     vencimientos:vVencimientos,fiado:vFiado,caja:vCaja,movimientos:vMovimientos,config:vConfig,soporte:vSoporte}[vista])(m);
   if(vista==='caja'&&typeof mpMontarIngresosCaja==='function')mpMontarIngresosCaja(m);
   if(vista==='caja')void f69CargarTurnosInterrumpidos();
+  f128Montar(m);
   f6ProgramarFotosProductos(db.productos);
   window.scrollTo(0,mismaVista?posicionAnterior:0);
   ultimaVistaRenderizada=vista;
@@ -14358,10 +14462,12 @@ function f32SetCursor(spec,cursor){ f32EstadoPull().cursores[spec.tabla]={ts:cur
 
 // ---------------- Resolución V4 -> ID local legacy ----------------
 function f32BuscarLocalV4(coleccion,v4id,base=db){
+  if(base?.indices128?.[coleccion])return base.indices128[coleccion].remoto.get(String(v4id))||null;
   return ((base&&base[coleccion])||[]).find(x=>String(x&&x._v4id||'')===String(v4id||''))||null;
 }
 function f32BuscarLocalLegacy(coleccion,legacyId,base=db){
   if(legacyId==null||legacyId==='') return null;
+  if(base?.indices128?.[coleccion])return base.indices128[coleccion].local.get(String(legacyId))||null;
   return ((base&&base[coleccion])||[]).find(x=>String(x&&x.id||'')===String(legacyId))||null;
 }
 function f32LocalParaRemoto(coleccion,row,base=db){
@@ -15100,21 +15206,28 @@ function f32bMapOperacion(spec,row,extra,base=db){
   throw new Error(`F32B_OPERACION_NO_MAPEABLE:${spec.kind}`);
 }
 
+async function f128Relacion(tabla,campo,ids,orden){
+  const vig=f3Guardia(),filas=[],select=f5ProjectionSelect(f5ManifestActual(),tabla,'*');
+  if(!select)return filas;
+  for(let i=0;i<ids.length;i+=150){
+    for(let desde=0;;desde+=500){
+      const q=vig(await sb.from(tabla).select(select).eq('comercio_id',f3Estado.comercioId)
+        .in(campo,ids.slice(i,i+150)).order(campo).order(orden).range(desde,desde+499));
+      if(q.error)throw new Error('F32B_PULL_'+tabla.toUpperCase()+':'+(q.error.code||'query'));
+      const pagina=q.data||[];
+      filas.push(...pagina);
+      if(pagina.length<500)break;
+    }
+  }
+  return filas;
+}
 async function f32bFetchVentaExtras(rows){
   const vig=f3Guardia();
   const ids=(rows||[]).map(r=>r.id);if(!ids.length)return {items:[],componentes:[],pagos:[]};
-  const manifest=f5ManifestActual();
-  let q=vig(await sb.from('venta_items').select(f5ProjectionSelect(manifest,'venta_items','*')).eq('comercio_id',f3Estado.comercioId).in('venta_id',ids));
-  if(q.error) throw new Error(`F32B_PULL_VENTA_ITEMS:${q.error.message||q.error.code||'query'}`);
-  const items=q.data||[],itemIds=items.map(x=>x.id);let componentes=[];
-  if(itemIds.length){
-    q=vig(await sb.from('venta_item_componentes').select(f5ProjectionSelect(manifest,'venta_item_componentes','*')).eq('comercio_id',f3Estado.comercioId).in('venta_item_id',itemIds));
-    if(q.error) throw new Error(`F32B_PULL_VENTA_COMPONENTES:${q.error.message||q.error.code||'query'}`);
-    componentes=q.data||[];
-  }
-  q=vig(await sb.from('venta_pagos').select(f5ProjectionSelect(manifest,'venta_pagos','*')).eq('comercio_id',f3Estado.comercioId).in('venta_id',ids));
-  if(q.error) throw new Error(`F32B_PULL_VENTA_PAGOS:${q.error.message||q.error.code||'query'}`);
-  return {items,componentes,pagos:q.data||[]};
+  const [items,pagos]=vig(await Promise.all([f128Relacion('venta_items','venta_id',ids,'id'),f128Relacion('venta_pagos','venta_id',ids,'id')]));
+  const itemIds=items.filter(x=>x.tipo!=='producto').map(x=>x.id);
+  const componentes=vig(await f128Relacion('venta_item_componentes','venta_item_id',itemIds,'producto_id'));
+  return {items,componentes,pagos};
 }
 async function f32bFetchCierreExtras(rows){
   const vig=f3Guardia();
@@ -15144,9 +15257,7 @@ async function f32bFetchCierreExtras(rows){
   }
   const links={};
   for(const [k,t] of [['ventas','cierre_ventas'],['pagos','cierre_pagos_fiado'],['egresos','cierre_egresos']]){
-    const q=vig(await sb.from(t).select(f5ProjectionSelect(f5ManifestActual(),t,'*')).eq('comercio_id',f3Estado.comercioId).in('cierre_id',ids));
-    if(q.error) throw new Error(`F32B_PULL_${t.toUpperCase()}:${q.error.message||q.error.code||'query'}`);
-    links[k]=q.data||[];
+    links[k]=vig(await f128Relacion(t,'cierre_id',ids,({ventas:'venta_id',pagos:'pago_id',egresos:'egreso_id'})[k]));
   }
   return {sesiones,segmentos,traspasos:traspasoQuery.data||[],miembros,links};
 }
@@ -15309,13 +15420,80 @@ async function f32bDrenarDiferidos(){
   }
   return {aplicados,retenidos};
 }
+// Las páginas de ventas y movimientos nuevos se confirman con su cursor en una
+// sola transacción. Replays y cruces con datos locales conservan la ruta por fila.
+function f128Indice(base,colecciones){
+  const indices={};
+  for(const nombre of colecciones){
+    const remoto=new Map(),local=new Map();
+    for(const x of base[nombre]||[]){
+      if(x._v4id)remoto.set(String(x._v4id),x);
+      local.set(String(x.id),x);
+    }
+    indices[nombre]={remoto,local};
+  }
+  return indices;
+}
+async function f128Lote(spec,rows,extra){
+  if(rows.length<2||!['venta','movimiento'].includes(spec.kind)||f32RecuperacionReplay||!tieneIndexedDB)return null;
+  const vig=f3Guardia(),nombre=spec.coleccion;
+  vig(await esperarPersistenciaLocal());
+  const base={...db,indices128:f128Indice(db,[...new Set([nombre,'ventas','productos','clientes','combos'])])};
+  const nuevos=[],ids=new Set(),uuid=new Set();
+  let omitidos=0;
+  for(const row of rows){
+    f32ExigirFilaPropia(row);
+    if(!row.id||uuid.has(row.id))return null;
+    uuid.add(row.id);
+    const actual=base.indices128[nombre].remoto.get(String(row.id));
+    if(row.device_id&&row.device_id===f3Estado.deviceUuid){
+      if(!actual)return null;
+      omitidos++;continue;
+    }
+    if(actual||spec.kind==='movimiento'&&f32bMovimientoEsReposicionYaLocal(row,base))return null;
+    const valor=f32bMapOperacion(spec,row,extra,base);
+    if(ids.has(valor.id)||base.indices128[nombre].local.has(String(valor.id)))return null;
+    ids.add(valor.id);nuevos.push(valor);
+  }
+  const cursor=f32Cursor(rows.at(-1),spec.ts),clave=f32bCursorKey(spec);
+  function avanzar(p){
+    p.cursores[clave]=cursor;
+    p.stats.operacionesAplicadas+=nuevos.length;p.stats.aplicados+=nuevos.length;
+    p.stats.propiosOmitidos=(p.stats.propiosOmitidos||0)+omitidos;
+  }
+  const pull=f32bEstado(),antes=db[nombre],longitud=antes.length;
+  const aplicado=vig(await encolarPersistenciaIdb(async()=>{
+    const d=vig(await abrirIdb());
+    if(db[nombre]!==antes||antes.length!==longitud||pull!==f3Estado.pull)return false;
+    const estado=clonarLocal(compraFacturaCajaAntes?{...f3Estado,...compraFacturaCajaAntes}:f3Estado);
+    avanzar(estado.pull);
+    const tx=d.transaction([nombre,F1_META_STORE],'readwrite');
+    try{
+      for(const valor of nuevos)tx.objectStore(nombre).add(valor);
+      tx.objectStore(F1_META_STORE).put({key:F3_META_KEY,value:estado});
+      vig(await idbTx(tx));
+    }catch(error){try{tx.abort();}catch(_){}throw error;}
+    avanzar(pull);
+    for(const destino of [db,snapshotLocal]){
+      if(!destino||!nuevos.length)continue;
+      const existentes=new Set(destino[nombre].map(x=>x.id));
+      for(const x of nuevos)if(!existentes.has(x.id))destino[nombre].push(clonarLocal(x));
+      recalcularDerivados(destino);
+    }
+    return true;
+  },{descarga:true}));
+  return aplicado?{aplicados:nuevos.length,propiosOmitidos:omitidos}:null;
+}
 async function f32bPullSpec(spec,{pageSize=200,maxPages=100}={}){
   const vig=f3Guardia();
   let paginas=0,total={aplicados:0,borrados:0,diferidos:0,propiosOmitidos:0};
   while(paginas<maxPages){
     const cursor=f32bCursorActual(spec),rows=vig(await f32bFetchPagina(spec,cursor,pageSize));if(!rows.length)break;
     const extra=vig(await f32bFetchExtras(spec,rows));
-    for(const row of rows){
+    const lote=vig(await f128Lote(spec,rows,extra));
+    if(lote){
+      total.aplicados+=lote.aplicados;total.propiosOmitidos+=lote.propiosOmitidos;
+    }else for(const row of rows){
       const r=vig(await f32bProcesarFila(spec,row,extra));
       for(const k of Object.keys(total))total[k]+=Number(r[k])||0;
     }
@@ -15441,6 +15619,15 @@ async function f32PullV4(opts={}){
   let revisionLocalCompletada=true;
   try{
     const projection=vig(await f5RefrescarProyeccion());
+    const estado=f32bEstado();
+    if(!estado.enlacesRevisados128&&projection.manifest?.collections?.cierres_caja){
+      if(db.cierres?.some(c=>c._v4remote&&c.cantVentas>(c.ventaIds?.length||0))){
+        delete estado.cursores.cierres_caja;
+        delete estado.cursores.cierre_ajustes_created;
+        delete estado.cursores.cierre_ajustes_resueltos;
+      }
+      estado.enlacesRevisados128=true;
+    }
     // Catch-up completo con barreras: primero vacía maestros, después vacía cada stream
     // operacional respetando su orden. Evita referencias sintéticas por límites de página.
     let maestros=vig(await f32bDrenarMaestrosAntesOperaciones(opts));
@@ -15457,6 +15644,7 @@ async function f32PullV4(opts={}){
     }
     const pull=f32bEstado();pull.lastPullAt=new Date().toISOString();pull.lastError=null;
     pull.recuperacionPendiente=false;
+    pull.ultimoCicloCompleto=revisionLocalCompletada&&!(operaciones.diferidos||maestros.diferidos)?pull.lastPullAt:null;
     vig(await f32PersistirFinalizacion());
     if(revisionLocalCompletada)f32RevisionLocalInicialScope=scope;
     if(typeof render==='function'&&((operaciones.aplicados||0)||(operaciones.borrados||0)))render();
@@ -15750,8 +15938,12 @@ function f33ObservarReloj(state,nowMs=Date.now()){
 }
 function f33EsProblema(op){return !!op&&(F33_PROBLEM_STATES.has(op.estado)||op.estado==='pausado_licencia_v4'||!!op.alertaBackend&&['pendiente_v4','enviando_v4','reintento_v4','esperando_dependencia_v4'].includes(op.estado));}
 function f33EsVisible(op){return !!op&&F33_VISIBLE_STATES.has(op.estado);}
+function f128TicketEnConflicto(op){
+  return op?.operationType==='registrar_venta_v4'&&(op.conflictoTicket||/venta_ticket_por_caja_uq/i.test(op.ultimoError||''));
+}
 function f33PuedeReintentar(op,licEval){
   if(!op) return {ok:false,code:'F33_OP_FALTANTE'};
+  if(f128TicketEnConflicto(op))return {ok:false,code:'TICKET_REQUIERE_CONCILIACION'};
   if(op.estado==='pausado_licencia_v4'&&!(licEval&&licEval.puedeOperar)) return {ok:false,code:'F33_LICENCIA_NO_OPERABLE'};
   if(!['dead_letter_v4','esperando_excepcion_v4','bloqueada_v4','pausado_licencia_v4','reintento_v4'].includes(op.estado)) return {ok:false,code:'F33_ESTADO_NO_REINTENTABLE'};
   return {ok:true};
@@ -15806,7 +15998,21 @@ function f33Evidence(op){
 }
 function f33MismaCorrienteAnterior(op,close){
   const a=f33Num(op&&op.localSeq,0),b=f33Num(close&&close.localSeq,0);
-  if(String(op&&op.streamKey||'')!==String(close&&close.streamKey||'')) return false;
+  const mismoFlujo=String(op&&op.streamKey||'')===String(close&&close.streamKey||'');
+  if(op.comercioId&&close.comercioId&&op.comercioId!==close.comercioId)return false;
+  // No relanzar cierres históricos al migrar. Sólo los nuevos acreditan el alcance.
+  if(close.cierrePorTurno&&close.payload?.session_segment_id){
+    const p=op.payload||{},c=close.payload;
+    const anterior=p.session_segment_id||op.session?.sessionSegmentId;
+    const mismoDato=[p.venta?.id,p.venta_id,p.id,p.egreso_id,p.pago_id].some(id=>id&&
+      [c.venta_ids,c.egreso_ids,c.pago_ids].some(ids=>Array.isArray(ids)&&ids.includes(id)));
+    const arrastre=close.session?.aperturaCierreId||close.session?.apertura?.cierreId;
+    const vinculado=mismoDato||!!(arrastre&&arrastre===p.id);
+    if(!mismoFlujo&&!vinculado&&anterior!==c.session_segment_id)return false;
+    if(anterior&&anterior!==c.session_segment_id&&!vinculado
+      &&(!op.session?.sessionSegmentId||op.session.sessionSegmentId===anterior)
+      &&(!p.venta?.session_segment_id||p.venta.session_segment_id===anterior))return false;
+  }else if(!mismoFlujo)return false;
   if(a<b) return true;if(a>b) return false;
   return f33Num(op&&op.opOrder,0)<f33Num(close&&close.opOrder,0);
 }
@@ -16278,7 +16484,7 @@ function f33UIOpHtml(op,rows){
     <div class="f33-op-top"><div class="f33-op-title">${f33Esc(f33OperacionLabel(op))}</div><div class="f33-state">${alertaBackend?'No se puede enviar':f33Esc(op.estado)}</div></div>
     <div class="f33-meta">seq ${f33Num(op.localSeq)}.${f33Num(op.opOrder)} · ${f33Esc(op.operationId||'')}</div>
     ${alertaBackend?'<div class="f33-err">Esta operación sigue sin enviarse aunque se reciben datos del servidor. Puede haber otras de esta caja esperando detrás. Los datos están guardados y se seguirá intentando.</div>':''}
-    ${op.ultimoError?`<div class="f33-err">${f33Esc(op.ultimoError)}</div>`:''}
+    ${f128TicketEnConflicto(op)?`<div class="f33-err">El ticket ${f33Esc(op.payload?.venta?.ticket_seq||'')} ya existe en esta caja. Venta local conservada. Compará fecha, importe y artículos antes de conciliar.</div>`:op.ultimoError?`<div class="f33-err">${f33Esc(op.ultimoError)}</div>`:''}
     ${op.estado===F33_DISCARDED_STATE?`<div class="f33-err" style="color:var(--tema-aviso-texto,#6b4e00);background:var(--tema-aviso-fondo,#fff9e8)">Descartada: ${f33Esc(op.f33&&op.f33.motivo||'')}</div>`:''}
     <div class="f33-actions">
       ${retry?`<button class="f33-btn" data-f33-retry="${f33Esc(op.operationId)}">Reintentar</button>`:''}
@@ -16294,7 +16500,13 @@ async function f33UIActualizar(){
   try{counts=f33ContarOutbox((await f33LeerOutboxRuntime()).filter(op=>comercio&&String(op.comercioId||'')===comercio));}catch(_e){lecturaFallida=true;}
   const guard=assertWritable('ui_mutation');
   const resumen=f62ResumenSync({sesionActiva:!!(sb&&sesion),sesionCerrada:f61SesionCerrada,enLinea:ev.online,falloGuardadoLocal,
-    pendienteLegacy:pendienteSubir,guardando,sincronizando,counts,lecturaFallida});
+    pendienteLegacy:pendienteSubir,guardando,sincronizando,counts,lecturaFallida,
+    descargando:f32Procesando,incompleta:f3Activo()&&(!f3Estado.pull?.ultimoCicloCompleto||
+      Date.now()-Date.parse(f3Estado.pull.ultimoCicloCompleto)>90000||!!f3Estado.pull?.lastError||f3Estado.pull?.recuperacionPendiente)});
+  if(f128Comun&&f128Vigente(f128Comun)){
+    const cantidad=lecturaFallida?null:counts.pendientes+counts.problemas+counts.licencia;
+    if(f128Comun.pendientes!==cantidad){f128Comun.pendientes=cantidad;f128Pintar(f128Comun);}
+  }
   status.dataset.bad=!guard.ok||resumen.tono==='bad'?'1':'0';status.dataset.warn=guard.ok&&resumen.tono==='warn'?'1':'0';
   status.hidden=false;
   status.dataset.accion=guard.ok?resumen.accion:'panel';

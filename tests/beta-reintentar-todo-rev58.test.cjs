@@ -43,7 +43,7 @@ test('reintentar todo reencola en orden sólo las operaciones reintentables del 
     f33Num: n => Number(n) || 0,
     f33Clone: o => JSON.parse(JSON.stringify(o)),
   });
-  vm.runInContext(`${section('function f33PuedeReintentar(', 'function f33PuedeDescartar(')}\n${code}\nthis.run=f33ReintentarTodo;this.msg=f33MensajeReintentoTodo;`, ctx);
+  vm.runInContext(`${section('function f128TicketEnConflicto(', 'function f33PuedeDescartar(')}\n${code}\nthis.run=f33ReintentarTodo;this.msg=f33MensajeReintentoTodo;`, ctx);
   const r = await ctx.run();
   assert.deepEqual(guardadas.map(o => o.operationId), ['a', 'b']);
   assert.ok(guardadas.every(o => o.estado === 'pendiente_v4' && o.intentos === 0 && o.ultimoError === null));
@@ -75,7 +75,7 @@ test('el lote conserva un cierre que requiere excepción y no cuenta operaciones
       problemas: rows.filter(x => x.estado === 'esperando_excepcion_v4').length, licencia: 0 }),
     f33UIActualizar: async () => {}, f33Num: n => Number(n) || 0, f33Clone: o => JSON.parse(JSON.stringify(o)),
   });
-  vm.runInContext(`${section('function f33PuedeReintentar(', 'function f33PuedeDescartar(')}\n${code}\nthis.run=f33ReintentarTodo;`, ctx);
+  vm.runInContext(`${section('function f128TicketEnConflicto(', 'function f33PuedeDescartar(')}\n${code}\nthis.run=f33ReintentarTodo;`, ctx);
   const r = await ctx.run();
   assert.deepEqual(guardadas, ['venta']);
   assert.equal(filas.find(x => x.operationId === 'cierre').estado, 'esperando_excepcion_v4');
@@ -92,7 +92,7 @@ test('sin comercio resuelto no se reencola ninguna operación', async () => {
     f33GuardarOperacion: async op => guardadas.push(op), f33Num: n => Number(n) || 0,
     f33Clone: o => JSON.parse(JSON.stringify(o)),
   });
-  vm.runInContext(`${section('function f33PuedeReintentar(', 'function f33PuedeDescartar(')}\n${code}\nthis.run=f33ReintentarTodo;`, ctx);
+  vm.runInContext(`${section('function f128TicketEnConflicto(', 'function f33PuedeDescartar(')}\n${code}\nthis.run=f33ReintentarTodo;`, ctx);
   await assert.rejects(ctx.run(), /F33_COMERCIO_NO_RESUELTO/);
   assert.equal(guardadas.length, 0);
 });
@@ -106,7 +106,7 @@ test('si falla la lectura final no informa que todo está sincronizado', async (
     f3ProcesarOutbox: async () => {}, f33ContarOutbox: () => ({ pendientes: 0, problemas: 0, licencia: 0 }),
     f33UIActualizar: async () => {}, f33Num: n => Number(n) || 0,
   });
-  vm.runInContext(`${section('function f33PuedeReintentar(', 'function f33PuedeDescartar(')}\n${code}\nthis.run=f33ReintentarTodo;`, ctx);
+  vm.runInContext(`${section('function f128TicketEnConflicto(', 'function f33PuedeDescartar(')}\n${code}\nthis.run=f33ReintentarTodo;`, ctx);
   await assert.rejects(ctx.run(), /F33_OUTBOX_READ_FAILED/);
 });
 
@@ -182,7 +182,7 @@ test('el panel avisa como pendiente cuando el lote aún no llegó al servidor', 
 });
 
 test('un cierre con descarte anterior ofrece únicamente cierre con excepción', () => {
-  const code = section('function f33UIOpHtml(', 'async function f33UIActualizar(');
+  const code = section('function f128TicketEnConflicto(', 'function f33PuedeReintentar(') + section('function f33UIOpHtml(', 'async function f33UIActualizar(');
   const previa = { operationId: 'descartada', estado: 'descartada_v4', streamKey: 'caja', localSeq: 1 };
   const cierre = { operationId: 'cierre', estado: 'esperando_excepcion_v4',
     operationType: 'cerrar_sesion_caja_v4', streamKey: 'caja', localSeq: 2, opOrder: 0 };
@@ -228,7 +228,7 @@ test('el indicador no alerta por problemas de otro comercio', async () => {
   const label = { textContent: '' };
   const nodes = { 'f33-status': status, 'f33-banner': banner, 'f33-status-text': label };
   const ctx = vm.createContext({
-    f3Estado: { comercioId: 'c1' }, f33PanelAbierto: false,
+    f3Estado: { comercioId: 'c1' }, f33PanelAbierto: false, f32Procesando:false, f3Activo:()=>false, f128Comun:null,
     document: { getElementById: id => nodes[id], documentElement: { removeAttribute: () => {} } },
     f33UIAsegurarDom: () => {}, f33EstadoLicencia: () => ({ estado: 'activa', online: true }),
     f33LeerOutboxRuntime: async () => [{ comercioId: 'c2', estado: 'dead_letter_v4' }],
@@ -249,7 +249,7 @@ test('el indicador queda visible si no se pudieron leer las operaciones', async 
   const label = { textContent: '' };
   const nodes = { 'f33-status': status, 'f33-banner': banner, 'f33-status-text': label };
   const ctx = vm.createContext({
-    f3Estado: { comercioId: 'c1' }, f33PanelAbierto: false,
+    f3Estado: { comercioId: 'c1' }, f33PanelAbierto: false, f32Procesando:false, f3Activo:()=>false, f128Comun:null,
     document: { getElementById: id => nodes[id], documentElement: { removeAttribute: () => {} } },
     f33UIAsegurarDom: () => {}, f33EstadoLicencia: () => ({ estado: 'activa', online: true }),
     f33LeerOutboxRuntime: async () => { throw new Error('IDB no disponible'); },

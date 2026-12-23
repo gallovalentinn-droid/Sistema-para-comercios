@@ -38,7 +38,7 @@ test('editar en Productos conserva la altura; cambiar de sección sí vuelve al 
   const positions = [];
   const window = { scrollY: 0, scrollTo(_x, y) { this.scrollY = y; positions.push(y); } };
   const ctx = {
-    window, vista: 'productos', ultimaVistaRenderizada: '', db: { productos: [] },
+    window, f128Montar:()=>{}, vista: 'productos', ultimaVistaRenderizada: '', db: { productos: [] },
     vistasVisibles: () => [{ id: 'productos' }, { id: 'vender' }],
     pintarNav: () => {}, pintarFoot: () => {}, $: () => ({}), f6ProgramarFotosProductos: () => {},
   };
