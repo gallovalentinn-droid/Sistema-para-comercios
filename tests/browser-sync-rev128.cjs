@@ -13,9 +13,10 @@ const assert=require('node:assert/strict');
       f5ReemplazarEstado(s);
     }
     enLinea=true;db.ventas=[];db.cierres=[];
-    window.qaImporte=125;
+    window.qaImporte=125;window.qaConsultasCaja=0;
     sb.rpc=(name,args)=>{
       if(name!=='vista_comercio_v1')return Promise.resolve({error:{message:'Prueba'}});
+      if(vista==='caja')window.qaConsultasCaja++;
       const filas=Array.from({length:args.p_id?1:51},(_,i)=>({id:'v'+(args.p_id?50:i),ticket_seq:i+1,forma:'efectivo',fecha:new Date().toISOString(),total:2}));
       return {abortSignal:async()=>({data:{actualizado:new Date().toISOString(),filas,vendido:window.qaImporte,ventas:51,cierres:3,anuladas:0,cobros:1,egresos:0}})};
     };
@@ -30,6 +31,13 @@ const assert=require('node:assert/strict');
    assert.equal(await p.evaluate(()=>f128Comun.filas.length),51);
    assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);
    await p.evaluate(()=>{vista='caja';render()});
+   if(width===390){
+    assert.equal(await p.evaluate(()=>vista),'caja');
+    assert.equal(await p.locator('#comercioCompartido').count(),0);
+    assert.equal(await p.evaluate(()=>window.qaConsultasCaja),0);
+    assert.equal(await p.evaluate(()=>f128Comun),null);
+    await p.evaluate(()=>{vista='resumen';render()});
+   }
    await p.locator('#ventasComercio summary').waitFor({timeout:4000});
    assert.match(await p.locator('#comercioCompartido').innerText(),/125/);
    await p.evaluate(async()=>{window.qaImporte=234;await f128Actualizar(f128Comun,true)});
@@ -39,6 +47,8 @@ const assert=require('node:assert/strict');
    if(width===390){
     await p.evaluate(()=>{const s=f5Estado();s.membership.permisos={caja_operar:true};f5ReemplazarEstado(s);render()});
     assert.equal(await p.locator('#comercioCompartido').count(),0);
+   }else{
+    assert.ok(await p.evaluate(()=>window.qaConsultasCaja)>0);
    }
    console.log(width,'vista compartida OK');
   }

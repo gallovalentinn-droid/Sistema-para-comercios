@@ -1259,7 +1259,7 @@ const MICOMERCIO_BUILD=Object.freeze({
   version:'6.0.0-f6-rc2',
   phase:'F6',
   packageRevision:128,
-  packageEdition:'2026-12-23-rev128-sincronizacion-r1',
+  packageEdition:'2026-12-23-rev128-sincronizacion-r2',
   baseBuild:'5.0.0-f5-rc2',
   projectionContract:'f5-projection-v1',
   configContract:'11-canonical+6-legacy-only',
@@ -4928,6 +4928,8 @@ function ir(v){
 // Lectura independiente del historial local y del conteo ciego.
 let f128Comun=null,f128Timer=null;
 function f128Contexto(){
+  // En Caja el empleado cuenta a ciegas, incluso si puede consultar Resumen.
+  if(vista==='caja'&&!esDuenio())return null;
   if(!['caja','resumen'].includes(vista)||!sb||!sesion?.user?.id||interfazProtegida||
      f61SesionCerrada||!f3Estado.comercioId||!f3TienePermisoServidor('resumen_ver'))return null;
   const rango=rangoPeriodo(vista==='caja'?'hoy':periodoResumen);

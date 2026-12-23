@@ -1,10 +1,14 @@
 'use strict';
 process.env.PW||='C:/Users/valen/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright';process.env.CHROME||='C:/Program Files/Google/Chrome/Application/chrome.exe';
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),{openShadow,abrirTurno}=require('./browser-fixture/shadow.cjs');
-async function caso(rol,modo){const width=Number(process.env.WIDTH)||1366,h=await openShadow({width,height:1000,rol,permisos:['ventas_registrar','caja_operar']}),p=h.page;try{
+async function caso(rol,modo){const width=Number(process.env.WIDTH)||1366,h=await openShadow({width,height:1000,rol,permisos:['ventas_registrar','caja_operar','resumen_ver']}),p=h.page;try{
  await p.evaluate(async modo=>{db.config.moduloCigarros=modo==='dos_cajas';db.config.separaCigarrillosAlCierre=modo==='separar';db.config.manejaTurnos=true;db.ventas=[];db.pagos=[];db.egresos=[];db.cierres=[];f3Estado.session=null;await reemplazarIdbDesdeDb(db);snapshotLocal=deepCopy(db);},modo);assert.equal(await abrirTurno(p,'4321',modo==='dos_cajas'?'987':'0','Ana'),true);
  await p.evaluate(()=>{vista='caja';globalThis.__miCajaVista='turno';render();});assert.doesNotMatch(await p.locator('[data-caja-panel="turno"]').innerText(),/Debería haber|Arrancó el turno con|Vendido en el turno|Ventas cobradas en efectivo|Anotado en fiado/);assert.equal(await p.locator('.cash-box-amount,.cash-sales-card,.cash-payment-list').count(),0);
  await p.click('#irCierreCaja');await p.fill('#contadoG','1234');if(modo==='dos_cajas')await p.fill('#contadoC','456');await p.click('#pasoCajaSiguiente');
+ if(rol==='empleado'){
+  assert.equal(await p.evaluate(()=>f3TienePermisoServidor('resumen_ver')),true);
+  assert.equal(await p.locator('#comercioCompartido').count(),0);
+ }
  const panel=p.locator('[data-caja-paso="revisar"]');assert.match(await panel.innerText(),/1\.234,00/);assert.doesNotMatch(await panel.innerText(),/Debería haber|Plata al abrir|Ventas en efectivo|Falta|Sobra|Diferencia|\$2\.000/);assert.equal(await p.locator('#difG,#difC,.cash-calculation').count(),0,'los valores no están simplemente ocultos');
  if(process.env.UX_OUTPUT_DIR){fs.mkdirSync(process.env.UX_OUTPUT_DIR,{recursive:true});await p.locator('.cash-close-dialog').screenshot({path:path.join(process.env.UX_OUTPUT_DIR,`${width}-${rol}-${modo}-revisar.png`)});}
  // Observación necesaria por regla interna sin revelar signo ni importe del desvío.
