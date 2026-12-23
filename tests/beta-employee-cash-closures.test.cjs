@@ -99,6 +99,8 @@ function load() {
     rubrosCajaTurno: [],
     montarFiltroRubrosRev31:()=>{},
     cierreResponsableFiltro: 'todos',
+    sb: null,
+    f127Historial: null,
     f69Estado: { comercioId: commerceId, items: [], loading: false, loadedAt: 0, error: '' },
     filtrarVentasPorBusqueda: (rows) => rows,
     verVentasTurno: (id) => actions.push(['ventas', id]),
@@ -120,6 +122,7 @@ function load() {
   vm.runInContext([
     /^const COLECCIONES_MAESTRAS=.*$/m.exec(source)[0],
     ...names.map((name) => functionSource(name)),
+    source.slice(source.indexOf('function f127Clave('),source.indexOf('function htmlCierresAnteriores(')),
     functionSource('htmlCierresAnteriores', true),
     functionSource('enlazarCierresAnteriores', true),
   ].join('\n'), context, { filename: htmlPath });

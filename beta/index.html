@@ -1258,8 +1258,8 @@ body:has(.ov.reader-v2) #mcLectorLaboratorio{display:none!important}
 const MICOMERCIO_BUILD=Object.freeze({
   version:'6.0.0-f6-rc2',
   phase:'F6',
-  packageRevision:126,
-  packageEdition:'2026-12-20-rev126-eliminaciones-r2',
+  packageRevision:127,
+  packageEdition:'2026-12-23-rev127-historial-r1',
   baseBuild:'5.0.0-f5-rc2',
   projectionContract:'f5-projection-v1',
   configContract:'11-canonical+6-legacy-only',
@@ -11917,19 +11917,98 @@ async function f69CargarTurnosInterrumpidos(){
     }
   }
 }
+// Consulta independiente de la caja operativa y del inventario.
+let f127Historial=null;
+function f127Clave(){
+  if(!esDuenio()||!sb||!sesion?.user?.id||!f3Estado.comercioId)return '';
+  return JSON.stringify([f3IdentidadDatos(),f3Estado.comercioId]);
+}
+function f127Actual(){
+  const clave=f127Clave();
+  if(!clave)return null;
+  if(f127Historial?.clave!==clave)f127Historial={clave,filas:[],cargando:false,fecha:0,error:false};
+  return f127Historial;
+}
+async function f127Consultar(comercio,vigente){
+  const filas=[];
+  for(;;){
+    const anterior=filas.at(-1);
+    const {data,error}=await sb.rpc('historial_sin_arqueo_v1',{
+      p_comercio:comercio,p_antes:anterior?.apertura??null,p_segmento:anterior?.segmento??null
+    });
+    if(!vigente())return [];
+    if(error||!Array.isArray(data)||anterior&&anterior.segmento===data.at(-1)?.segmento)throw new Error('Historial incompleto');
+    filas.push(...data);
+    if(data.length<200)return filas;
+  }
+}
+function f127Pintar(){
+  const card=document.querySelector('.cash-history-card');
+  if(!card||vista!=='caja'||!esDuenio())return;
+  const abiertos=new Set([...card.querySelectorAll('details[open]')].map(d=>d.querySelector('button')?.dataset.vt||d.dataset.segmento).filter(Boolean));
+  const padre=card.parentElement;
+  card.outerHTML=htmlCierresAnteriores();
+  for(const d of padre.querySelectorAll('.cash-history-card details')){
+    if(abiertos.has(d.querySelector('button')?.dataset.vt||d.dataset.segmento))d.open=true;
+  }
+  enlazarCierresAnteriores(padre);
+}
+async function f127Cargar(forzar=false){
+  const estado=f127Actual();
+  if(!estado||estado.cargando||!enLinea||(!forzar&&Date.now()-estado.fecha<60000))return;
+  const vigente=()=>estado===f127Historial&&estado.clave===f127Clave();
+  estado.cargando=true;
+  try{
+    const filas=await f127Consultar(f3Estado.comercioId,vigente);
+    if(vigente()){estado.filas=filas;estado.error=false;estado.exito=Date.now();}
+  }catch(_){if(vigente())estado.error=true;}
+  finally{
+    estado.cargando=false;
+    if(vigente()){estado.fecha=Date.now();f127Pintar();}
+  }
+}
+function f127Eventos(filas,cierres,interrumpidos){
+  const vistos=new Set([...cierres.map(c=>c._v4sessionSegmentId||c.sessionSegmentId||c._v4session?.sessionSegmentId),...interrumpidos.map(t=>t.segmentId)]);
+  return filas.filter(t=>{
+    if(!t.segmento||vistos.has(t.segmento))return false;
+    vistos.add(t.segmento);return true;
+  }).map(t=>({tipo:'recuperado',fecha:t.apertura,t}));
+}
+function f127Fila(t){
+  const activo=t.segmento===f3Estado.session?.sessionSegmentId;
+  return `<div class="cash-history-item" role="listitem">
+    <div class="cash-history-main"><div><b>Apertura · ${fFH(t.apertura)}</b>
+      <div class="hint">${t.ventas} ${t.ventas===1?'venta vigente':'ventas vigentes'} · ${t.anuladas} anuladas</div></div>
+      <div class="r"><b class="num">Vendido: ${$m(t.vendido)}</b><div class="cash-history-statuses"><span class="pill warn">${activo?'Turno actual':t.vigente_posible?'Posible turno activo':'Recuperado'} · Sin arqueo</span></div></div></div>
+    <details data-segmento="${esc(t.segmento)}"><summary>Ver detalle</summary><div class="cash-history-detail">
+      <div>${t.ultima_venta?'Última venta registrada · '+fFH(t.ultima_venta):'Sin ventas registradas'}</div>
+      <div>Egresos vigentes: <b>${$m(t.egresos)}</b></div>
+      <div>Cobros de fiado antes de ajustes: <b>${$m(t.cobros_brutos)}</b></div>
+      <div class="hint">Incluye todos los medios de pago sincronizados. Sin cierre confirmado no se puede determinar el efectivo contado ni la diferencia.</div>
+    </div></details></div>`;
+}
+
 function htmlCierresAnteriores(){
   if(!esDuenio())return '';
+  const consulta=f127Actual();
   const todos=[...(db.cierres||[])].sort((a,b)=>(Date.parse(b.hasta)||0)-(Date.parse(a.hasta)||0));
   const responsables=[...new Set(todos.map(responsableCierre))].sort((a,b)=>a.localeCompare(b));
   const cierres=cierreResponsableFiltro==='todos'?todos:todos.filter(c=>responsableCierre(c)===cierreResponsableFiltro);
   const interrumpidos=cierreResponsableFiltro==='todos'&&f69Estado.comercioId===String(f3Estado&&f3Estado.comercioId||'')?f69Estado.items:[];
-  const eventos=[...cierres.map(c=>({tipo:'cierre',fecha:c.hasta,c})),...interrumpidos.map(t=>({tipo:'interrumpido',fecha:t.hasta,t}))]
+  const recuperados=consulta&&cierreResponsableFiltro==='todos'?f127Eventos(consulta.filas,todos,interrumpidos):[];
+  const eventos=[...recuperados,...cierres.map(c=>({tipo:'cierre',fecha:c.hasta,c})),...interrumpidos.map(t=>({tipo:'interrumpido',fecha:t.hasta,t}))]
     .sort((a,b)=>(Date.parse(b.fecha)||0)-(Date.parse(a.fecha)||0));
   return `<div class="card cash-history-card">
     <div class="card-h"><h2>Historial de turnos</h2>${responsables.length>1?`<select class="inp" id="cierreResponsable" aria-label="Filtrar cierres por persona" style="max-width:240px"><option value="todos">Todas las personas</option>${responsables.map(nombre=>`<option ${cierreResponsableFiltro===nombre?'selected':''}>${esc(nombre)}</option>`).join('')}</select>`:''}</div>
     ${f69Estado.error&&f69Estado.comercioId===String(f3Estado&&f3Estado.comercioId||'')?`<div class="cash-review-advice" role="status">${esc(f69Estado.error)}</div>`:''}
+    ${consulta?`<div class="card-b" role="status">
+      ${!enLinea?'Sin conexión.':consulta.error?'No se pudieron actualizar los turnos sin arqueo.':!consulta.fecha?'Consultando turnos sin arqueo…':''}
+      ${consulta.filas.length?(cierreResponsableFiltro==='todos'?'Los turnos sin cierre se ordenan por apertura.':'Elegí «Todas las personas» para ver los turnos sin cierre.') :''}
+      ${consulta.exito?`<span class="hint">Datos al ${fFH(new Date(consulta.exito).toISOString())}</span>`:''}
+      ${enLinea?'<button class="btn ghost sm" data-recargar-turnos>Actualizar turnos</button>':''}</div>`:''}
     ${eventos.length?`<div class="cash-history-list" role="list" aria-label="Historial de turnos">
-      ${eventos.map(e=>{if(e.tipo==='interrumpido'){
+      ${eventos.map(e=>{if(e.tipo==='recuperado')return f127Fila(e.t);
+      if(e.tipo==='interrumpido'){
         const t=e.t;
         return `<div class="cash-history-item" role="listitem">
           <div class="cash-history-main"><div><b>${fFH(t.hasta)}</b><div class="hint">Turno desde ${fFH(t.desde)} · ${t.cantVentas} ${t.cantVentas===1?'venta':'ventas'}</div></div>
@@ -11951,6 +12030,8 @@ function htmlCierresAnteriores(){
 }
 function enlazarCierresAnteriores(m){
   if(!esDuenio())return;
+  const actualizar=$('[data-recargar-turnos]',m);
+  if(actualizar)actualizar.onclick=()=>{actualizar.disabled=true;void f127Cargar(true).finally(()=>actualizar.disabled=false);};
   const filtro=$('#cierreResponsable',m);if(filtro)filtro.onchange=()=>{cierreResponsableFiltro=filtro.value;render();};
   $$('[data-vt]',m).forEach(b=>b.onclick=()=>verVentasTurno(b.dataset.vt));
   $$('[data-vt-interrumpido]',m).forEach(b=>b.onclick=()=>verVentasTurnoInterrumpido(b.dataset.vtInterrumpido));
@@ -12010,6 +12091,7 @@ function vCaja(m){
       <div class="card"><div class="card-b"><div class="empty"><b>No hay un turno abierto</b>Abrí uno para separar correctamente sus ventas, cobros y egresos.<br><button class="btn" id="abrirTurnoCaja" style="margin-top:16px">Abrir turno</button></div></div></div>
       ${htmlCierresAnteriores()}`;
     enlazarCierresAnteriores(m);
+    void f127Cargar();
     $('#abrirTurnoCaja').onclick=()=>ir('vender');
     return;
   }
@@ -12132,6 +12214,7 @@ function vCaja(m){
   const aplicarVistaCaja=vista=>{
     const siguiente=vistasCaja.includes(vista)&&(vista!=='historial'||esDuenio())?vista:'turno';
     globalThis.__miCajaVista=siguiente;
+    if(siguiente==='historial')void f127Cargar();
     $$('[data-caja-tab]',m).forEach(tab=>{
       const activa=tab.dataset.cajaTab===siguiente;
       tab.classList.toggle('active',activa);tab.setAttribute('aria-selected',String(activa));

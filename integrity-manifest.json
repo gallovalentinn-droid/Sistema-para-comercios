@@ -1,14 +1,14 @@
 {
   "version": "6.0.0-f6-rc2",
-  "packageRevision": 126,
+  "packageRevision": 127,
   "algorithm": "sha256",
-  "generatedAt": "2026-12-20-rev126-eliminaciones-r2",
+  "generatedAt": "2026-12-23-rev127-historial-r1",
   "files": {
     "index.html": "c4bb7779a0f21e2e440ace0d437dd43e2a740c88fa7d57928bad07cbbc41b05a",
     "REV31-MIGRACION.sql": "1669ff5bace77535c9b3f0e1e902a5d5138ce9f8ccd03f87414e257c270af8b5",
-    "beta/index.html": "267d08ad19889aba578816bc7b71915546bcf8af8dd72969eeaa77b773b2e681",
+    "beta/index.html": "40a3c875f338bb8f55554045fdc81f3eb704639dfbf569140a9b8322d64e3d53",
     "REV52-CAJA-TRASPASO.sql": "5d5e1edb0817c51b75c4c5759cf11fb039fbfe2caeaf12bc3b1898442470f9c1",
-    "beta/sw.js": "19f89b07d86185c93d1fb5cbf7d1b37149f34429374e78926992570b35663ca2",
+    "beta/sw.js": "2f2ceeaa60e1dfc7330d3cd228a870fe69b62bbd66244ec036936bc85abaa875",
     "beta/vendor/supabase-js-2.112.3.min.js": "cf529fe8980cbe6f2dd3e3930ecf96352ed3d3d71233b6760e4f927f89b94b9f",
     "beta/vendor/xlsx-0.18.5.full.min.js": "c9506197caf809a075b6dee1da0d36fb19da7158ffe8a88e7b0c96c5d8623c99",
     "beta/vendor/LICENSE-xlsx-0.18.5.txt": "4d2a38ac35cda06a555c84074a819d413339cd3691b822cae50f8f322fe01f64",
@@ -35,7 +35,7 @@
     "REV84-LECTOR-MEMORIA.sql": "44ca468e4ce851d0ba1559641d0d7da63d3ac19d1ba6b0d47caf8386f4804c4d",
     "REV84-LECTOR-CUPO.sql": "eb0f6bc52a5b3988ccd78c65b0b547efc9207c3ddec16e61bae76f1ec5bb7e2a",
     "supabase/functions/_shared/f6-invoice-review.mjs": "4e3200501c829a4d9656b83fe7ea422989f5162865484e79d60ef6f354e2d1f5",
-    "tools/actualizar-integridad.cjs": "a8bb5b731adda5cca9021b5b2453163173d2fd553419a6f3027e1b3eb30b314c",
+    "tools/actualizar-integridad.cjs": "e3f5ea45355734046cd88453e46c6a7f7821bc621ac0dabef4a9e18445245a19",
     "LEEME-REV84.md": "864e83b352e09d28e2dafea11b502b8e7ce976837e410f8436fe4a7993c310ca",
     "REV95-LECTOR-RESPALDO.sql": "5330d92fac2be4707d4492077f1987d88c3f83565fb6a228f7645543d1e93a70",
     "REV95-LECTOR-REINTENTO.sql": "09645d4faeb2a09db1ee9eed8e3f70e0bb81f9f568395988625d410aaed5096a",
@@ -53,7 +53,8 @@
     "REV108-FIADO-ANULAR.sql": "c692c3467403a924769d4240bc7dd0fb7f3a1d079a004ee7e0996f5f947938a6",
     "REV109-VENTA-POR-PESO.sql": "3cfcd1e8845ea951c5149689432fb110ed31a1f0fef12ae64df20773a441aab1",
     "supabase/migrations/20261124134951_presentaciones_mismo_peso.sql": "8778aad5ec44cf3bce4b0c9efb9870bd97e3f7a43644a2989f7d49a6d6e2507a",
-    "supabase/migrations/20261125032029_cobro_transferencia_configurable.sql": "31cd874fa33e95a61a6363863722fd52886bf9bb7c78d89b2e95caaaa89eb849"
+    "supabase/migrations/20261125032029_cobro_transferencia_configurable.sql": "31cd874fa33e95a61a6363863722fd52886bf9bb7c78d89b2e95caaaa89eb849",
+    "supabase/migrations/20261223142513_historial_turnos_sin_arqueo.sql": "7dc1a7c110d9d97c243254481a65e8789debc53afbbc00824ceb0358d27169aa"
   },
-  "packageEdition": "2026-12-20-rev126-eliminaciones-r2"
+  "packageEdition": "2026-12-23-rev127-historial-r1"
 }
