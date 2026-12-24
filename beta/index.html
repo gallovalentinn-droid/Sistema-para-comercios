@@ -41,6 +41,108 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<script id="diagnostico-apertura">
+(() => {
+  let etapa='inicio', desde=performance.now(), vaciaDesde=null, incidente=false;
+  let fallo=null, pendiente=null, enviando=false, ultimo=-Infinity;
+  const elemento=id=>document.getElementById(id);
+  const visible=el=>!!el && !el.hidden && el.getClientRects().length>0 &&
+    getComputedStyle(el).visibility==='visible' && getComputedStyle(el).opacity!=='0';
+  function contexto(){
+    try{
+      if(sesion?.user?.id && f3Estado.comercioId && sb)
+        return {usuario:sesion.user.id,comercio:f3Estado.comercioId};
+    }catch{}
+  }
+  async function enviar(){
+    if(enviando || !pendiente || !navigator.onLine)return;
+    const actual=contexto(), aviso=pendiente;
+    if(!actual || aviso.usuario!==actual.usuario || aviso.datos.comercio_id!==actual.comercio){
+      pendiente=null;return;
+    }
+    enviando=true;
+    try{
+      const {error}=await sb.from('diagnosticos_apertura').insert(aviso.datos);
+      if((!error || error.code==='23505') && pendiente===aviso)pendiente=null;
+    }catch{}finally{enviando=false;}
+  }
+  function registrar(motivo,error){
+    const actual=contexto();
+    if(!actual || performance.now()-ultimo<60000)return;
+    ultimo=performance.now();
+    const tipo=error?.name;
+    pendiente={usuario:actual.usuario,datos:{comercio_id:actual.comercio,
+      revision:MICOMERCIO_BUILD.packageRevision,etapa,motivo,
+      tipo:['TypeError','ReferenceError','RangeError','SyntaxError','QuotaExceededError','AbortError','SecurityError'].includes(tipo)?tipo:'otro',
+      vista:['vender','productos','resumen','caja','compras','fiado','config','movimientos','combos','promociones','vencimientos','soporte'].includes(vista)?vista:'otra',
+      conectado:navigator.onLine}};
+    void enviar();
+  }
+  function limpiar(){
+    elemento('avisoApertura')?.remove();incidente=false;vaciaDesde=null;
+  }
+  window.mcApertura=(paso,error)=>{
+    try{
+      if(paso==='error')registrar('excepcion',error);
+      if(paso==='datos'||paso==='sesion'){desde=performance.now();fallo=null;}
+      etapa=paso;limpiar();
+    }catch{}
+  };
+  function recordar(error){fallo={name:error?.name,hora:performance.now()};}
+  window.addEventListener('error',e=>recordar(e.error));
+  window.addEventListener('unhandledrejection',e=>recordar(e.reason));
+  window.addEventListener('online',enviar);
+  function seguro(){
+    try{
+      return !document.querySelector('.cash-close-modal:not([hidden]),dialog[open],#ov') &&
+        !cierreEnProceso && !compraFacturaEnPersistencia && !persistenciasIdbPendientes &&
+        !fiadoCorreccionActiva && !fiadoHayCorreccionPendiente() &&
+        f62PuedeActualizar({ticketEnCurso:ticket.length>0,ventaEnProceso,falloGuardadoLocal});
+    }catch{return etapa==='inicio' && !visible(elemento('appWrap'));}
+  }
+  function vacia(){
+    if(visible(elemento('appWrap'))){
+      const main=elemento('main');
+      return !visible(main) || !main.textContent.trim();
+    }
+    return !['startupLoading','loginWrap','onboardingWrap'].some(id=>visible(elemento(id)));
+  }
+  function comprobar(){
+    if(document.hidden){vaciaDesde=null;desde=performance.now();return;}
+    const ahora=performance.now();
+    const lenta=(!['lista','error'].includes(etapa) && ahora-desde>=35000 &&
+      (visible(elemento('startupLoading')) || visible(elemento('appWrap')) || !elemento('startupLoading')));
+    if(!lenta && !vacia()){if(incidente || vaciaDesde!==null)limpiar();return;}
+    vaciaDesde??=ahora;
+    if(incidente || (!lenta && (ahora-vaciaDesde<5000 || ahora<35000 && !elemento('startupLoading'))))return;
+    incidente=true;
+    const motivo=lenta?'demora':'vacia';
+    registrar(motivo,fallo && ahora-fallo.hora<60000?fallo:null);
+    if(!lenta && etapa==='lista' && visible(elemento('appWrap')) && visible(elemento('main')) && seguro()){
+      try{render();if(!vacia()){limpiar();return;}}catch{}
+    }
+    const aviso=document.createElement('section');
+    aviso.id='avisoApertura';aviso.setAttribute('role','alert');
+    aviso.style.cssText='position:fixed;bottom:12px;left:50%;transform:translateX(-50%);z-index:10000;width:min(390px,92vw);box-sizing:border-box;padding:18px;background:white;color:#162338;box-shadow:0 4px 30px #0003;border-radius:14px;font:15px/1.5 system-ui';
+    const mensaje=document.createElement('div');
+    mensaje.textContent=(lenta?'La apertura está tardando más de lo habitual.':'No se pudo mostrar la pantalla.')+' Referencia '+etapa+' · '+motivo+'.';
+    aviso.append(mensaje);
+    function boton(texto,accion){
+      const b=document.createElement('button');b.type='button';b.textContent=texto;b.onclick=accion;
+      b.style.cssText='margin:12px 8px 0 0;padding:9px;border-radius:8px;border:1px solid #546580;background:white;color:#162338;cursor:pointer';
+      aviso.append(b);
+    }
+    boton('Seguir esperando',()=>{aviso.remove();incidente=false;desde=performance.now();vaciaDesde=null;});
+    boton('Recargar',()=>{
+      if(!seguro()){mensaje.textContent='Hay una operación pendiente o no pudimos verificar su estado. Evitá recargar y contactá a soporte.';return;}
+      if(confirm('Se conservarán los datos guardados en este equipo. Podés perder cambios sin guardar. ¿Recargar la aplicación?') && seguro())location.reload();
+    });
+    (document.body||document.documentElement).append(aviso);
+  }
+  setInterval(()=>{try{comprobar();}catch{}},2000);
+  setInterval(()=>{if(pendiente && !document.hidden)void enviar();},60000);
+})();
+</script>
 <script src="./vendor/supabase-js-2.112.3.min.js"></script>
 <script src="./vendor/xlsx-0.18.5.full.min.js"></script>
 <script src="./vendor/qrcode-generator-2.0.4.js"></script>
@@ -1258,8 +1360,8 @@ body:has(.ov.reader-v2) #mcLectorLaboratorio{display:none!important}
 const MICOMERCIO_BUILD=Object.freeze({
   version:'6.0.0-f6-rc2',
   phase:'F6',
-  packageRevision:128,
-  packageEdition:'2026-12-23-rev128-sincronizacion-r2',
+  packageRevision:129,
+  packageEdition:'2026-12-23-rev129-diagnostico',
   baseBuild:'5.0.0-f5-rc2',
   projectionContract:'f5-projection-v1',
   configContract:'11-canonical+6-legacy-only',
@@ -4225,6 +4327,7 @@ function mostrarLogin(msg){
   setTimeout(()=>document.getElementById(view.focusId).focus(),50);
 }
 async function mostrarApp(){
+  globalThis.mcApertura?.('datos');
   const vig=f3Guardia(false);
   if(!f6ArranqueActivo)f6IniciarArranque();
   const startup=document.getElementById('startupLoading');if(startup)startup.hidden=true;
@@ -4236,11 +4339,16 @@ async function mostrarApp(){
   $('#main').innerHTML='<div class="card"><div class="card-b" role="status">Abriendo el comercio y recuperando los datos guardados…</div></div>';
   try{
     vig(await cargar());
+    globalThis.mcApertura?.('sincronizacion');
     vig(await f3Inicializar());
+    globalThis.mcApertura?.('dispositivo');
     vig(await f6AsegurarProteccionDispositivo());
+    globalThis.mcApertura?.('interfaz');
     render();
+    globalThis.mcApertura?.('lista');
   }catch(error){
     if(!vig.vigente())return;
+    globalThis.mcApertura?.('error',error);
     console.error('No se pudo abrir el comercio:',error);
     const main=$('#main');
     const detalle=String(error&&[error.code,error.message].filter(Boolean).join(' ')||error||'');
@@ -18268,6 +18376,7 @@ function mostrarErrorDependencia(){
         mostrarLogin({texto:text,tipo:'warn'});$('#inviteNote').hidden=false;btn.hidden=false;
       }finally{btn.disabled=false;btn.textContent='Crear mi acceso';}
     });
+    globalThis.mcApertura?.('sesion');
     let invitation,session;
     try{
       invitation=await f6PrepararInvitacion();

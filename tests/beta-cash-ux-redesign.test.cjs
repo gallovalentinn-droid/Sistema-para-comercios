@@ -99,6 +99,6 @@ test('el rediseño de Caja publica una identidad de caché nueva y alineada', ()
   const identity = text.match(/const MICOMERCIO_BUILD=Object\.freeze\((\{[\s\S]*?\})\);/);
   assert.ok(identity, 'falta la identidad del build');
   const build = vm.runInNewContext(`(${identity[1]})`);
-  assert.equal(build.packageRevision, 128);
-  assert.match(sw, /micomercio-beta-6\.0\.0-f6-rc2-rev128/);
+  assert.equal(build.packageRevision, 129);
+  assert.match(sw, /micomercio-beta-6\.0\.0-f6-rc2-rev129/);
 });
