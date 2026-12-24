@@ -13,13 +13,24 @@ const assert=require('node:assert/strict'),{openShadow,abrirTurno}=require('./br
     return {user:sesion,commerce:f3Estado.comercioId,device:f3Estado.deviceUuid,lease:f5Estado(),data:db,session:f3Estado.session};
    });
    const b=await h.ctx.newPage();await b.goto(a.url());
-   await b.evaluate(async s=>{window.__f43ok=1;sesion=s.user;f3Estado.comercioId=s.commerce;f3Estado.deviceUuid=s.device;f3Estado.session=s.session;f3Estado.modo='shadow';f5ReemplazarEstado(s.lease);db=s.data;assertWritable=()=>({ok:true,causas:[]});enLinea=false;f6AsegurarProteccionDispositivo=async()=>{interfazProtegida=false;};await mostrarApp();vista='vender';ticket=[];render();seleccionarProducto(db.productos[0]);pago='transferencia';},state);
+   await b.waitForSelector('#avisoPestana',{timeout:5000});
+   // Reproducimos una invocación tardía del módulo de pagos sin arrancar otra copia del POS.
+   await b.evaluate(s=>{sesion=s.user;f3Estado.comercioId=s.commerce;},state);
+   const iniciar=()=>b.evaluate(async s=>{window.__f43ok=1;sesion=s.user;f3Estado.comercioId=s.commerce;f3Estado.deviceUuid=s.device;f3Estado.session=s.session;f3Estado.modo='shadow';f5ReemplazarEstado(s.lease);db=s.data;assertWritable=()=>({ok:true,causas:[]});enLinea=false;f6AsegurarProteccionDispositivo=async()=>{interfazProtegida=false;};await mostrarApp();vista='vender';render();mpRestaurarDatos(mpLeerPendiente().snapshot);},state);
    assert.equal(await a.evaluate(async()=>{guardar=()=>{throw Error('FALLO_DISCO_FICTICIO');};return mpConfirmarCobroManual();}),false);
    const id=await a.evaluate(()=>mpLeerPendiente().saleId);
    assert.equal(await b.evaluate(()=>mpTerminarCobro()),null,'Una segunda pestaña no cancela el guardado de la primera');
    assert.equal(await b.evaluate(()=>mpConfirmarCobroManual()),false,'Una segunda pestaña no lo registra');
    assert.equal(await b.evaluate(()=>mpLeerPendiente().saleId),id);
-   if(recuperar)await a.close();else await a.reload();
+   if(!recuperar){
+    await a.reload();
+    await a.waitForFunction(()=>f132Principal);
+    assert.equal(await b.locator('#avisoPestana').isVisible(),true);
+   }
+   await a.close();
+   await Promise.all([b.waitForNavigation(),b.click('#reintentarPestana')]);
+   await b.waitForFunction(()=>f132Principal);
+   await iniciar();
    // El cierre de la página y la liberación del Web Lock usan tareas distintas.
    await b.evaluate(()=>navigator.locks.request('micomercio:manual:'+mpScope(),()=>true));
    if(recuperar){

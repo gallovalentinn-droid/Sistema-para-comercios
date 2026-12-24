@@ -1360,8 +1360,8 @@ body:has(.ov.reader-v2) #mcLectorLaboratorio{display:none!important}
 const MICOMERCIO_BUILD=Object.freeze({
   version:'6.0.0-f6-rc2',
   phase:'F6',
-  packageRevision:130,
-  packageEdition:'2026-12-24-rev130-continuidad',
+  packageRevision:132,
+  packageEdition:'2026-12-24-rev132-pestanas',
   baseBuild:'5.0.0-f5-rc2',
   projectionContract:'f5-projection-v1',
   configContract:'11-canonical+6-legacy-only',
@@ -2090,6 +2090,7 @@ async function f3LeerEstadoLocal(){
   return f3Estado;
 }
 async function f3GuardarEstadoLocal(){
+  if(typeof f132Principal!=='undefined'&&!f132Principal)return false;
   const vig=f3Guardia(false);
   if(!tieneIndexedDB) return false;
   f3Estado.updatedAt=new Date().toISOString();
@@ -3882,6 +3883,7 @@ function validarGuardadoPendiente(){
   if(typeof fiadoCorreccionActiva!=='undefined'&&fiadoCorreccionActiva||typeof fiadoHayCorreccionPendiente==='function'&&fiadoHayCorreccionPendiente())throw new Error('Hay una corrección de cobro pendiente de confirmar.');
 }
 function guardar(opV4=null,{compraFactura=null}={}){
+  if(typeof f132Principal!=='undefined'&&!f132Principal)throw Error('F132_PESTANA_INACTIVA');
   validarGuardadoPendiente();
   f3BarreraPersistenciaMaestros();
   f3AsegurarIdsMaestrosLocales();
@@ -4329,6 +4331,7 @@ function mostrarLogin(msg){
   setTimeout(()=>document.getElementById(view.focusId).focus(),50);
 }
 async function mostrarApp(){
+  if(typeof f132Principal!=='undefined'&&!f132Principal)return false;
   globalThis.mcApertura?.('datos');
   const vig=f3Guardia(false);
   if(!f6ArranqueActivo)f6IniciarArranque();
@@ -6174,6 +6177,7 @@ function formDescuento(){
 }
 
 function cerrarVenta(forma,mpCobro=null){
+  if(typeof f132Principal!=='undefined'&&!f132Principal)return false;
   if(typeof mpBloqueaCobro==='function'&&mpBloqueaCobro()){aviso('Cerrá este cobro antes de confirmar otro medio de pago.','bad');return false;}
   if(ventaEnProceso||!ticket.length) return false;
   if(estadoTurnoRev31(db.config,f3Estado&&f3Estado.session).requiereApertura){aviso('Abrí un turno antes de vender','bad');render();return false;}
@@ -18435,7 +18439,51 @@ function mostrarErrorDependencia(){
     if(retry) retry.onclick=()=>location.reload();
   }
 }
+// Una sola copia de la beta puede arrancar por perfil y origen. El bloqueo vive
+// tanto como el documento. Nunca lo liberamos en beforeunload (se puede cancelar).
+let f132Principal=false;
+async function f132ReservarPestana(){
+  let estado='incompatible';
+  if(navigator.locks?.request){
+    try{
+      estado=await new Promise((resolve,reject)=>{
+        navigator.locks.request('micomercio:beta:principal',{mode:'exclusive',ifAvailable:true},lock=>{
+          if(!lock){resolve('ocupada');return;}
+          f132Principal=true;
+          // Si la página se conserva al navegar atrás, su memoria ya no es fiable.
+          return new Promise(soltar=>{
+            window.addEventListener('pagehide',e=>{
+              if(!e.persisted)return;
+              f132Principal=false;
+              document.body.inert=true;
+              soltar();
+            });
+            window.addEventListener('pageshow',e=>{if(e.persisted)location.reload();});
+            resolve('principal');
+          });
+        }).catch(reject);
+      });
+    }catch{estado='incompatible';}
+  }
+  if(estado==='principal')return true;
+  const ocupada=estado==='ocupada';
+  const caja=document.createElement('div');caja.className='login-box';caja.id='avisoPestana';
+  caja.setAttribute('role','alert');
+  caja.innerHTML='<span class="mk" aria-hidden="true"></span><h1></h1><p></p><button type="button" class="btn" id="reintentarPestana">Volver a intentar</button>';
+  caja.querySelector('h1').textContent=ocupada?'Mi Comercio ya está abierto':'No pudimos comprobar las pestañas';
+  caja.querySelector('p').textContent=ocupada
+    ?'Seguí trabajando en la otra pestaña o ventana. Para pasar a esta, terminá el cobro, esperá a que se guarde y cerrá la anterior. Después volvé a intentar.'
+    :'Para evitar ventas duplicadas, abrí la aplicación por HTTPS en un navegador actualizado que permita bloquear pestañas.';
+  caja.querySelector('button').onclick=()=>location.reload();
+  const acceso=document.getElementById('loginWrap');
+  acceso.replaceChildren(caja);acceso.hidden=false;
+  document.getElementById('startupLoading').hidden=true;
+  f6TerminarArranque();
+  return false;
+}
+
 (async function inicio(){
+  if(!await f132ReservarPestana())return;
   if(sb){
     f5CambiarModoLogin('dueno',{invitation:false,focus:false});
     $('#loginModeDueno').addEventListener('click',()=>f5CambiarModoLogin('dueno'));
