@@ -11566,11 +11566,13 @@ function f130Verificar(s,d){
   if(!d.ventas.length||locales.length!==d.ventas.length||porId.size!==locales.length||
      new Set(d.ventas.map(v=>v.id)).size!==locales.length||claves.size!==locales.length||
      db.ventas.filter(v=>claves.has(v.id)).length!==locales.length)return false;
+  const firma=pagos=>JSON.stringify(pagos.map(p=>[p.forma,Math.round(Number(p.monto)*100)]).sort());
   return d.ventas.every(x=>{
     const v=porId.get(x.id);
-    return v&&!v.anulada&&f5SessionKey(v)===x.segmento&&Number(v.total)===Number(x.total)&&v.forma===x.forma&&
-      (!v.pagos?.length||v.pagos.every(p=>p.forma===x.forma)&&
-       Math.round(v.pagos.reduce((n,p)=>n+Number(p.monto),0)*100)===Math.round(x.total*100));
+    if(!v||v.anulada||f5SessionKey(v)!==x.segmento||Number(v.total)!==Number(x.total)||
+       v.forma!==x.forma||!x.pagos?.length)return false;
+    const pagos=v.pagos?.length?v.pagos:[{forma:v.forma,monto:v.total}];
+    return firma(pagos)===firma(x.pagos)&&Math.round(pagos.reduce((n,p)=>n+Number(p.monto),0)*100)===Math.round(x.total*100);
   });
 }
 async function f130Montar(m){
