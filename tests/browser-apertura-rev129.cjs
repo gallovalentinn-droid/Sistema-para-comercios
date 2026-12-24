@@ -16,7 +16,7 @@ const {openShadow}=require('./browser-fixture/shadow.cjs');
     await p.waitForFunction(()=>window.reportes.length && document.querySelector('#main h1'),null,{timeout:12000});
     const r=await p.evaluate(()=>reportes);
     assert.deepEqual(r,[{tabla:'diagnosticos_apertura',datos:{
-      comercio_id:await p.evaluate(()=>f3Estado.comercioId),revision:129,etapa:'lista',
+      comercio_id:await p.evaluate(()=>f3Estado.comercioId),revision:130,etapa:'lista',
       motivo:'vacia',tipo:'TypeError',vista:'productos',conectado:true
     }}]);
     await p.evaluate(()=>{

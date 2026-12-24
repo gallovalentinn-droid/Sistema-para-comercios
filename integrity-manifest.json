@@ -1,14 +1,14 @@
 {
   "version": "6.0.0-f6-rc2",
-  "packageRevision": 129,
+  "packageRevision": 130,
   "algorithm": "sha256",
-  "generatedAt": "2026-12-23-rev129-diagnostico",
+  "generatedAt": "2026-12-24-rev130-continuidad",
   "files": {
     "index.html": "c4bb7779a0f21e2e440ace0d437dd43e2a740c88fa7d57928bad07cbbc41b05a",
     "REV31-MIGRACION.sql": "1669ff5bace77535c9b3f0e1e902a5d5138ce9f8ccd03f87414e257c270af8b5",
-    "beta/index.html": "eef88153bf3d2c584d790a95af58e68afca9975bacc752159bf1ad03e27da74c",
+    "beta/index.html": "90b8a835b99a0a97995cda56a13c50039032e8ac5df4772ec4b73c8dc8aab981",
     "REV52-CAJA-TRASPASO.sql": "5d5e1edb0817c51b75c4c5759cf11fb039fbfe2caeaf12bc3b1898442470f9c1",
-    "beta/sw.js": "95b8dd40198f4d447ec3f969d8106234680f55660056564b672f299e9ae5a0fa",
+    "beta/sw.js": "d03198c84e790de9aa91a8654c6e8c8d2385604dd25dea39a750284f9df9a5b2",
     "beta/vendor/supabase-js-2.112.3.min.js": "cf529fe8980cbe6f2dd3e3930ecf96352ed3d3d71233b6760e4f927f89b94b9f",
     "beta/vendor/xlsx-0.18.5.full.min.js": "c9506197caf809a075b6dee1da0d36fb19da7158ffe8a88e7b0c96c5d8623c99",
     "beta/vendor/LICENSE-xlsx-0.18.5.txt": "4d2a38ac35cda06a555c84074a819d413339cd3691b822cae50f8f322fe01f64",
@@ -35,7 +35,7 @@
     "REV84-LECTOR-MEMORIA.sql": "44ca468e4ce851d0ba1559641d0d7da63d3ac19d1ba6b0d47caf8386f4804c4d",
     "REV84-LECTOR-CUPO.sql": "eb0f6bc52a5b3988ccd78c65b0b547efc9207c3ddec16e61bae76f1ec5bb7e2a",
     "supabase/functions/_shared/f6-invoice-review.mjs": "4e3200501c829a4d9656b83fe7ea422989f5162865484e79d60ef6f354e2d1f5",
-    "tools/actualizar-integridad.cjs": "83fc7d8418c193bda1b4398799cf7c24c2550949059f764b6a7b38894d04a407",
+    "tools/actualizar-integridad.cjs": "150cab8f9164384a7bbf377001f9a5fa30a668f140b7b8a83c3c99452f9a9a53",
     "LEEME-REV84.md": "864e83b352e09d28e2dafea11b502b8e7ce976837e410f8436fe4a7993c310ca",
     "REV95-LECTOR-RESPALDO.sql": "5330d92fac2be4707d4492077f1987d88c3f83565fb6a228f7645543d1e93a70",
     "REV95-LECTOR-REINTENTO.sql": "09645d4faeb2a09db1ee9eed8e3f70e0bb81f9f568395988625d410aaed5096a",
@@ -56,7 +56,8 @@
     "supabase/migrations/20261125032029_cobro_transferencia_configurable.sql": "31cd874fa33e95a61a6363863722fd52886bf9bb7c78d89b2e95caaaa89eb849",
     "supabase/migrations/20261223142513_historial_turnos_sin_arqueo.sql": "7dc1a7c110d9d97c243254481a65e8789debc53afbbc00824ceb0358d27169aa",
     "supabase/migrations/20261223145154_vista_compartida_comercio.sql": "55e5256fbcf55cf2bff9b6adfd71c0b4e414f1b3c3a5cfd6190a6e8c06cba35c",
-    "supabase/migrations/20261223181000_diagnosticos_apertura.sql": "2e60db259c42ada513b4ea459697920024263ad6d480d6df39ca93ccac5ea1c5"
+    "supabase/migrations/20261223181000_diagnosticos_apertura.sql": "2e60db259c42ada513b4ea459697920024263ad6d480d6df39ca93ccac5ea1c5",
+    "supabase/migrations/20261224051000_continuidad_caja.sql": "3060a028a624bde7aee21f9c327f219505e6cc2f66925c451731000b719831c5"
   },
-  "packageEdition": "2026-12-23-rev129-diagnostico"
+  "packageEdition": "2026-12-24-rev130-continuidad"
 }

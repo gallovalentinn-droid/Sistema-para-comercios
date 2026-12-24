@@ -14,5 +14,6 @@ m.files['supabase/migrations/20261125032029_cobro_transferencia_configurable.sql
 m.files['supabase/migrations/20261223142513_historial_turnos_sin_arqueo.sql']='';
 m.files['supabase/migrations/20261223145154_vista_compartida_comercio.sql']='';
 m.files['supabase/migrations/20261223181000_diagnosticos_apertura.sql']='';
+m.files['supabase/migrations/20261224051000_continuidad_caja.sql']='';
 for(const file of Object.keys(m.files))m.files[file]=crypto.createHash('sha256').update(fs.readFileSync(path.join(root,file))).digest('hex');
 fs.writeFileSync(p,JSON.stringify(m,null,2)+'\n');

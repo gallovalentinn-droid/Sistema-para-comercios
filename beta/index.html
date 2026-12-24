@@ -1360,8 +1360,8 @@ body:has(.ov.reader-v2) #mcLectorLaboratorio{display:none!important}
 const MICOMERCIO_BUILD=Object.freeze({
   version:'6.0.0-f6-rc2',
   phase:'F6',
-  packageRevision:129,
-  packageEdition:'2026-12-23-rev129-diagnostico',
+  packageRevision:130,
+  packageEdition:'2026-12-24-rev130-continuidad',
   baseBuild:'5.0.0-f5-rc2',
   projectionContract:'f5-projection-v1',
   configContract:'11-canonical+6-legacy-only',
@@ -1658,13 +1658,13 @@ function f3Uuid(){
   return s.replace(/[xy]/g,c=>{const r=Math.random()*16|0,v=c==='x'?r:(r&3|8);return v.toString(16);});
 }
 function f3EsUuid(v){return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(v||''));}
-function f3DeviceUuid(comercioId='anon'){
+function f3DeviceUuid(comercioId='anon',equipoGuardado=null){
   const key=F3_DEVICE_UUID_KEY_PREFIX+String(comercioId||'anon');
   try{
     let v=localStorage.getItem(key);
-    if(!f3EsUuid(v)){v=f3Uuid();localStorage.setItem(key,v);}
+    if(!f3EsUuid(v)){v=f3EsUuid(equipoGuardado)?equipoGuardado:f3Uuid();localStorage.setItem(key,v);}
     return v;
-  }catch(e){return f3Uuid();}
+  }catch(e){return f3EsUuid(equipoGuardado)?equipoGuardado:f3Uuid();}
 }
 /* F5_AUTHORITY_CORE_START */
 const F5_PERMISSION_CATALOG=Object.freeze([
@@ -2174,7 +2174,9 @@ async function f3DescubrirContextoV4(){
     architectureVersion:Number(comercio.architecture_version)||4,schemaVersion:Number(comercio.schema_version)||4,
     rol:miembro.rol||'',permisos:miembro.permisos||{},
     cajaId:caja.id,cajaCodigo:caja.codigo||'',cajaNombre:caja.nombre||'',
-    contextoCargado:true,deviceUuid:f3DeviceUuid(miembro.comercio_id),ultimoError:null,
+    contextoCargado:true,deviceUuid:f3DeviceUuid(miembro.comercio_id,
+      f3Estado.comercioId===miembro.comercio_id&&f3Estado.session?.estado==='abierta'&&
+      f3Estado.session.cajaId===caja.id&&f3Estado.session.deviceId===f3Estado.deviceUuid?f3Estado.deviceUuid:null),ultimoError:null,
     updatedAt:new Date().toISOString()
   };
   f3ContextoServidorVerificado=true;
@@ -5143,6 +5145,7 @@ function render(){
   if(vista==='caja'&&typeof mpMontarIngresosCaja==='function')mpMontarIngresosCaja(m);
   if(vista==='caja')void f69CargarTurnosInterrumpidos();
   f128Montar(m);
+  if(typeof f130Montar==='function'&&(vista==='caja'||(vista==='vender'&&m.querySelector('#rev31Abrir'))))void f130Montar(m);
   f6ProgramarFotosProductos(db.productos);
   window.scrollTo(0,mismaVista?posicionAnterior:0);
   ultimaVistaRenderizada=vista;
@@ -5696,6 +5699,10 @@ function vAbrirTurnoRev31(m){
         if(!vigente.sinConexion&&(vigente.cierreId!==contexto.cierreId||vigente.tipo!==contexto.tipo)){
           aviso('Hubo otro cierre desde que abriste esta pantalla. Revisá la plata otra vez.','bad');consultar();return;
         }
+      }
+      const aceptar=globalThis.document?.getElementById?.('otroTurnoConfirmado');
+      if(globalThis.document?.getElementById?.('continuidadCaja')?.dataset?.consultando||aceptar&&!aceptar.checked){
+        aviso('Verificá si hay otro turno abierto antes de continuar.','warn');aceptar?.focus();return;
       }
       const anterior=f3Estado&&f3Estado.session;
       if(anterior&&anterior.estado==='abierta'){aviso('Ya hay un turno abierto. Cerralo antes de comenzar otro.','bad');render();return;}
@@ -11504,7 +11511,11 @@ function f88ValidarArqueoActual(session,huella){
   if(!actual||f6ClaveTurno(actual)!==f6ClaveTurno(session)||
      !f6EvaluarCierreTurno(actual,db.cierres,f5EstadoBloqueo().authority).ok)
     return 'El turno cambió o ya está cerrado. Volvé a Caja para revisar el turno actual.';
-  if(f88HuellaArqueo(actual,turnoActual(f5SesionIds(actual).effectiveId))!==huella)
+  const recalculado=turnoActual(f5SesionIds(actual).effectiveId);
+  const cobradas=new Set((recalculado?.ventas||[]).map(v=>v.id));
+  if(db.cierres.some(c=>c.ventaIds?.some(id=>cobradas.has(id))))
+    return 'Hay ventas de este turno incluidas en otro cierre. No vuelvas a cerrar la misma caja.';
+  if(f88HuellaArqueo(actual,recalculado)!==huella)
     return 'Los movimientos o el fondo cambiaron mientras revisabas. Volvé a contar la caja antes de cerrar.';
   return '';
 }
@@ -11529,15 +11540,99 @@ function turnoLegacyActual(){
     egresos:(db.egresos||[]).filter(e=>!f5SessionKey(e)&&(e.fecha>desde||!ult&&e.fecha>=desde))
   });
 }
+// REV130. Solo agrupa el arqueo elegido por el dueño. Las ventas conservan sus IDs y su turno.
+async function f130Consultar(actual){
+  if(!enLinea||!f3Activo()||!esDuenio())return null;
+  const vig=f3Guardia(),c=new AbortController(),limite=setTimeout(()=>c.abort(),10000);
+  try{
+    const q=sb.rpc('continuidad_caja_v1',{p_comercio:f3Estado.comercioId,p_caja:f3Estado.cajaId,
+      p_equipo:f3Estado.deviceUuid,p_actual:actual});
+    const r=vig(await (q.abortSignal?q.abortSignal(c.signal):q));
+    if(r.error)throw r.error;
+    return r.data?.anterior&&r.data.actual===actual&&Array.isArray(r.data.ventas)?r.data:null;
+  }finally{clearTimeout(limite);}
+}
+function f130Verificar(s,d){
+  if(!s||!d?.compatible||!d.anterior||d.anterior===d.actual||d.actual!==f5SesionIds(s).effectiveId||
+    s.estado!=='abierta'||f56CajaSeparadaEnSesion(s,db.config)||Number(s.fondoGeneral)!==Number(d.fondo)||
+    Number(s.fondoCigarros)||s.continuidad&&s.continuidad.anterior!==d.anterior)return false;
+  const ids=new Set([d.anterior,d.actual]);
+  if(db.cierres.some(c=>ids.has(f5SessionKey(c)))||
+     [db.pagos,db.egresos].some(rows=>f5FiltrarPorSesion(rows,d.anterior).length))return false;
+  const locales=db.ventas.filter(v=>ids.has(f5SessionKey(v)));
+  const porId=new Map(locales.map(v=>[v._v4id,v]));
+  const claves=new Set(locales.map(v=>v.id));
+  if(db.cierres.some(c=>c.ventaIds?.some(id=>claves.has(id))))return false;
+  if(!d.ventas.length||locales.length!==d.ventas.length||porId.size!==locales.length||
+     new Set(d.ventas.map(v=>v.id)).size!==locales.length||claves.size!==locales.length||
+     db.ventas.filter(v=>claves.has(v.id)).length!==locales.length)return false;
+  return d.ventas.every(x=>{
+    const v=porId.get(x.id);
+    return v&&!v.anulada&&f5SessionKey(v)===x.segmento&&Number(v.total)===Number(x.total)&&v.forma===x.forma&&
+      (!v.pagos?.length||v.pagos.every(p=>p.forma===x.forma)&&
+       Math.round(v.pagos.reduce((n,p)=>n+Number(p.monto),0)*100)===Math.round(x.total*100));
+  });
+}
+async function f130Montar(m){
+  if(!f3Activo()||!esDuenio()||cierreConteoPendienteUX)return;
+  const s=f3Estado.session,actual=s?.estado==='abierta'?f5SesionIds(s).effectiveId:null;
+  if(!actual&&!m.querySelector('#rev31Abrir,#abrirTurnoCaja'))return;
+  const panel=document.createElement('div');panel.id='continuidadCaja';panel.hidden=true;
+  panel.className='card';panel.style.marginBottom='16px';m.prepend(panel);
+  const vig=f3Guardia(),vigente=()=>vig.vigente()&&panel.isConnected&&s===f3Estado.session&&esDuenio();
+  let d;
+  panel.dataset.consultando='1';
+  try{d=await f130Consultar(actual);}catch{}finally{delete panel.dataset.consultando;}
+  if(!vigente())return;
+  if(!d&&!s?.continuidad)return;
+  panel.hidden=false;
+  if(!actual){
+    panel.innerHTML='<div class="card-b"><b>Hay un turno sin cierre en otro dispositivo</b><p>Empezó el '+esc(fFH(d.desde))+'. Si seguís con el mismo efectivo, no abras otro turno. Revisá el perfil original o contactá a soporte.</p><label><input type="checkbox" id="otroTurnoConfirmado"> Confirmo que voy a iniciar un turno distinto</label></div>';
+    return;
+  }
+  const unido=!!s.continuidad;
+  const ok=f130Verificar(s,d);
+  const texto=unido?'Turnos conciliados para este arqueo':'¿Seguís con el mismo efectivo?';
+  const detalle=d?'<p>Desde '+esc(fFH(d.desde))+' · '+d.ventas.length+' ventas registradas entre ambos turnos. Fondo de la primera apertura '+$m(d.fondo)+'.</p>'+
+    '<details><summary>Revisar ventas de ambos turnos</summary><div style="max-height:260px;overflow:auto">'+
+    d.ventas.map(v=>'<p>'+esc(v.segmento===actual?'Actual':'Anterior')+' · '+esc(fFH(v.fecha))+' · '+esc(v.ticket||'')+' · '+esc(v.forma)+' · '+$m(v.total)+'</p>').join('')+'</div></details>':'';
+  panel.innerHTML='<div class="card-b"><b>'+texto+'</b>'+detalle+
+    (ok?'<p>'+(unido?'Se cuenta un solo fondo. Podés separarlos antes de cerrar.':'Solo uní los turnos si verificaste todas las ventas, nadie retiró dinero y el equipo anterior dejó de operar. Se contará el fondo una sola vez.')+'</p>':
+    '<p>Falta verificar los movimientos o los turnos son incompatibles. Revisá la sincronización y volvé a Caja antes de cerrar.</p>')+
+    ((ok||unido)?'<button class="btn ghost" id="cambiarContinuidad">'+(unido?'Separar turnos':'Reunir para el arqueo')+'</button>':'')+'</div>';
+  if(!unido)panel.querySelector('.card-b').insertAdjacentHTML('beforeend','<p><label><input type="checkbox" id="f130Separado"> Si cierro por separado, confirmo que el turno anterior corresponde a otro arqueo.</label></p>');
+  const boton=panel.querySelector('button');
+  if(!boton)return;
+  boton.onclick=async()=>{
+    if(!vigente()||cierreEnProceso||ticket.length||ventaEnProceso){aviso('Terminá la operación en curso antes de continuar.','warn');return;}
+    if(!confirm(unido?'¿Volver a contar solo el turno actual?':'¿Confirmás que las ventas son reales, el efectivo es el mismo y no hubo retiros ni operaciones pendientes en el otro equipo?'))return;
+    boton.disabled=true;
+    const anterior=s.continuidad;
+    try{
+      if(!unido){
+        const nuevo=await f130Consultar(actual);
+        if(!vigente()||cierreEnProceso||ticket.length||ventaEnProceso||!f130Verificar(s,nuevo)||JSON.stringify(nuevo)!==JSON.stringify(d))throw Error();
+        s.continuidad={anterior:d.anterior,desde:d.desde};
+      }else delete s.continuidad;
+      if(!await f3GuardarEstadoLocal())throw Error();
+      if(vigente()){globalThis.__miCajaVista='turno';render();}
+    }catch{
+      if(anterior)s.continuidad=anterior;else delete s.continuidad;
+      if(vigente()){boton.disabled=false;aviso('No se confirmó el cambio. Revisá la conexión y los movimientos.','bad');}
+    }
+  };
+}
 function turnoActual(sessionId){
   if(!sessionId) return null;
   const ses=f3Estado&&f3Estado.session;
   const sesIds=f5SesionIds(ses);
+  const enlace=sesIds.effectiveId===String(sessionId)?ses?.continuidad:null;
   const ventasTodas=f5FiltrarPorSesion(db.ventas,sessionId);
+  if(enlace?.anterior&&enlace.anterior!==sessionId)ventasTodas.push(...f5FiltrarPorSesion(db.ventas,enlace.anterior));
   const pagos=f5FiltrarPorSesion(db.pagos,sessionId);
   const egresos=f5FiltrarPorSesion(db.egresos||[],sessionId);
   const fechas=[...ventasTodas,...pagos,...egresos].map(x=>x&&x.fecha).filter(Boolean).sort();
-  const desde=ses&&sesIds.effectiveId===String(sessionId)?ses.openedAtDevice:(fechas[0]||new Date().toISOString());
+  const desde=ses&&sesIds.effectiveId===String(sessionId)?(enlace?.desde||ses.openedAtDevice):(fechas[0]||new Date().toISOString());
   return calcularTotalesTurno({desde,ventasTodas,pagos,egresos,moduloCigarros:f56CajaSeparadaEnSesion(ses,db.config)});
 }
 function efectivoCigarrillosVenta(total,cig,montoEfectivo){
@@ -12600,6 +12695,10 @@ function vCaja(m){
   });
   $('#cerrarCaja').onclick=()=>{
     if(cierreEnProceso)return;
+    const separado=globalThis.document?.getElementById?.('f130Separado');
+    if(globalThis.document?.getElementById?.('continuidadCaja')?.dataset?.consultando||separado&&!separado.checked){
+      aviso('Revisá el turno anterior antes de cerrar.','warn');separado?.focus();return;
+    }
     if(typeof mpLeerPendiente==='function'&&mpLeerPendiente()){aviso('Terminá el cobro pendiente de Mercado Pago antes de cerrar la caja.','bad');return;}
     if(apartadoEnEdicion){aviso('Guardá o cancelá el monto para cigarrillos.','bad');return;}
     const cambio=f3Activo()?f88ValidarArqueoActual(activeSession,huellaArqueo):'';
@@ -12636,6 +12735,12 @@ function vCaja(m){
         if(typeof mpLeerPendiente==='function'&&mpLeerPendiente()){aviso('Terminá el cobro pendiente de Mercado Pago antes de cerrar la caja.','bad');return;}
         cierreEnProceso=true;cerrarCaja.disabled=true;cerrarCaja.setAttribute('aria-busy','true');cerrarCaja.textContent='Guardando…';
         try{
+        if(activeSession?.continuidad){
+          const par=await f130Consultar(sessionId).catch(()=>null);
+          if(activeSession!==f3Estado.session||!f130Verificar(activeSession,par)){
+            aviso('No se pudo verificar el arqueo conjunto. Sincronizá ambos turnos antes de cerrar.','bad');return;
+          }
+        }
         const cambio=f3Activo()?f88ValidarArqueoActual(activeSession,huellaArqueo):'';
         if(cambio){render();aviso(cambio,'bad');return;}
         const nuevoCierre={id:uid(),desde:t.desde,hasta:new Date().toISOString(),
